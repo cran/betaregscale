@@ -30,14 +30,14 @@ dat <- data.frame(
 )
 prep <- brs_prep(dat, ncuts = 100)
 fit <- brs(y ~ x1, data = prep)
-brs_coef(fit)
+suppressWarnings(brs_coef(fit))  # deprecated; use brs_est()
 }
 
 }
 \references{
 Lopes, J. E. (2023). \emph{Modelos de regressao beta para dados de escala}.
 Master's dissertation, Universidade Federal do Parana, Curitiba.
-URI: \url{https://hdl.handle.net/1884/86624}.
+URI: https://hdl.handle.net/1884/86624.
 
 Ferrari, S. L. P., and Cribari-Neto, F. (2004).
 Beta regression for modelling rates and proportions.

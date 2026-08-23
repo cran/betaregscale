@@ -1,7 +1,7 @@
 Package: betaregscale
 Type: Package
 Title: Beta Regression for Interval-Censored Scale-Derived Outcomes
-Version: 2.6.9
+Version: 2.7.4
 Authors@R: c(person(given = "José Evandeilton",
                     family = "Lopes",
                     role = c("aut", "cre"),
@@ -27,22 +27,22 @@ Description: Maximum-likelihood estimation of beta regression models for
     plot(), confint(), vcov(), logLik(), AIC(), BIC()) are available
     for fitted objects.
 License: MIT + file LICENSE
-URL: https://evandeilton.github.io/betaregscale/
+URL: https://evandeilton.github.io/betaregscale/,
+        https://github.com/evandeilton/betaregscale
 BugReports: https://github.com/evandeilton/betaregscale/issues
 Depends: R (>= 4.1.0)
 Imports: Formula, ggplot2, numDeriv, Rcpp (>= 1.0.12), rlang, stats
-Suggests: betareg, gridExtra, knitr, MASS, rmarkdown, testthat (>=
-        3.0.0)
+Suggests: gridExtra, knitr, MASS, rmarkdown, testthat (>= 3.0.0)
 LinkingTo: Rcpp, RcppArmadillo, RcppEigen
 VignetteBuilder: knitr
 Encoding: UTF-8
 NeedsCompilation: yes
 RoxygenNote: 7.3.3
 Config/testthat/edition: 3
-Packaged: 2026-02-21 22:00:48 UTC; jlopes
+Packaged: 2026-08-23 17:25:49 UTC; evandeilton
 Author: José Evandeilton Lopes [aut, cre] (ORCID:
     <https://orcid.org/0009-0007-5887-4084>),
   Wagner Hugo Bonat [aut] (ORCID:
     <https://orcid.org/0000-0002-0349-7054>)
 Repository: CRAN
-Date/Publication: 2026-02-25 19:30:02 UTC
+Date/Publication: 2026-08-23 18:00:02 UTC

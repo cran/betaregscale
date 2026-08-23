@@ -1,4 +1,251 @@
+# betaregscale 2.7.4
+
+Resubmission addressing CRAN feedback on vignette build time (Uwe Ligges,
+2026-08-23): *"Please reduce the vignette build timings ... Otherwise we cannot
+afford checking the vignette regularly on CRAN."* No change to the statistical
+methods or to the user-facing API.
+
+## Vignette build time
+
+* The vignettes now use smaller toy data sets and fewer resampling iterations.
+  Total knit time for the four vignettes drops from 77.5s to 14.5s on the
+  development machine (5.3x), and `checking re-building of vignette outputs`
+  inside `R CMD check --as-cran` drops from 89s to 26s (3.4x). That step took
+  376s on the CRAN incoming check, so the expected saving there is around four
+  and a half minutes. The source tarball also shrank from 1.35 MB to 1.09 MB.
+
+  The dominant cost was a single chunk in `brs-intro.Rmd`, 45.1s of the 77.5s
+  total: a bootstrap with `ci_type = "bca"` on 1000 observations. BCa obtains its
+  acceleration constant from a leave-one-out jackknife, so that call performed
+  1000 model fits for the jackknife on top of the 100 bootstrap replicates. The
+  sample size for that vignette is now 250 and the replicate count 30.
+
+  Other reductions: sample sizes in `brs-intro.Rmd` (1000 to 200/250),
+  `brs-advanced-workflows.Rmd` (260 to 150, and the mixed-effects example from
+  1200 to 250 observations) and `brs-mm.Rmd` (5 groups of 200 to 12 groups of
+  20, which is also a more natural design for illustrating random effects);
+  bootstrap replicates (80/100/120 to 30); marginal-effect simulation draws
+  (120/160 to 60); and cross-validation repeats (5 to 2). All vignettes still
+  knit without warnings.
+
+* `brs-advanced-workflows.Rmd` computed its bootstrap twice (once for the table,
+  once again with `ci_type = "bca"` for the forest plot) and its average marginal
+  effects twice. Both are now computed once, with `keep_draws = TRUE`, and the
+  plots reuse them. Dropping the redundant BCa call also removes its leave-one-out
+  jackknife. BCa remains demonstrated in `brs-intro.Rmd`.
+
+## Documentation
+
+* `?brs_bootstrap` gains a section on the cost of `ci_type = "bca"`. The
+  leave-one-out jackknife behind the acceleration constant requires `R + n` model
+  fits rather than `R`, so the run time is governed by the sample size rather
+  than by the number of replicates. This was not documented, and it is easy to
+  hit unexpectedly on a large sample.
+
+---
+
+# betaregscale 2.7.3
+
+This release makes no change to the user-facing API. It improves the numerical
+conditioning of the interval-censored likelihood, removes an unused C++ backend,
+and collects packaging and documentation cleanups for CRAN submission.
+
+## Numerical accuracy
+
+* The interval probability `P(lo < Y < hi)` that underlies every interval-censored
+  observation is no longer always computed from lower-tail beta CDF values. When
+  both endpoints lie in the upper tail (`lo + hi > 1`, common when the fitted mean
+  is close to 1) the difference is now taken between upper-tail (survival)
+  probabilities, so both terms stay small and the subtraction no longer suffers
+  catastrophic cancellation. The two forms are identical in exact arithmetic; the
+  new one is strictly better conditioned in floating point.
+
+## Bug fixes
+
+* Removed two stale help pages, `man/brsmm_loglik_eigen.Rd` and
+  `man/brsmm_group_modes_eigen.Rd`, that documented `brsmm_loglik_eigen()` and
+  `brsmm_group_modes_eigen()`. Those objects do not exist: the Eigen entry points
+  are registered as the internal `.brsmm_loglik_eigen` and
+  `.brsmm_group_modes_eigen`. `R CMD check` reported both as code/documentation
+  mismatches.
+* Removed a Dropbox conflict copy of `.Rbuildignore` that had been committed by
+  mistake and was being shipped in the source tarball, where `R CMD check`
+  flagged it as a hidden file with a non-portable name.
+
+## Packaging
+
+* `DESCRIPTION` no longer sets `LazyData: true`. The package ships no `data/`
+  directory, so `R CMD build` was already reporting
+  "Omitted 'LazyData' from DESCRIPTION".
+* `betareg` was removed from `Suggests`. It is not used by any function, test or
+  vignette; the package is only mentioned in prose when describing the output
+  style of `summary()`.
+* `src/Makevars` and `src/Makevars.win` no longer request the OpenMP compiler and
+  linker flags (`$(SHLIB_OPENMP_CXXFLAGS)`). No translation unit in `src/`
+  contains an OpenMP directive, so the flags added portability risk without any
+  parallelism.
+* `TODO.md`, a development-only file, is now listed in `.Rbuildignore`.
+
+## Documentation
+
+* `NEWS.md` records under 2.7.0 the extension of `int_method = "aghq"` and
+  `int_method = "qmc"` to multivariate random effects, which had been implemented
+  but never announced. The 2.6.8 heading, which had been concatenated onto the
+  end of the 2.6.9 entry, is now a separate section.
+* `README.md`: the S3 interface table marked `autoplot()` as unavailable for
+  `brsmm` objects although `autoplot.brsmm()` is registered, exported and
+  documented; it is now marked as available, and the missing `plot()` and
+  extractor (`logLik()`, `AIC()`, `BIC()`, `nobs()`, `fitted()`, `formula()`,
+  `model.matrix()`) rows were added.
+* `README.md`: the score-probability example described its output as
+  "500 patients" while the accompanying simulation creates 1000.
+* `README.md`: the installation section claimed the package was "currently under
+  review for CRAN". It has been on CRAN since 2.6.9 (published 2026-02-25), so
+  `install.packages("betaregscale")` is again presented as the primary route,
+  with the GitHub install offered as the development version.
+* `README.md`: the package summary and the mixed-effects section described the
+  random-effects likelihood as Laplace-only, omitting the AGHQ and QMC methods.
+* `README.md`: fixed the interval-censoring notation, which rendered as a
+  semicolon-separated list rather than a closed interval.
+* The package help page (`?betaregscale`) showed its "Useful links" section
+  twice and listed the maintainer a third time below the author list. The cause
+  was a block in `R/autoplot.R` that used the `"_PACKAGE"` sentinel purely to
+  emit `@rawNamespace` directives, which made roxygen2 treat it as a second
+  package-level documentation block; it now uses `@noRd` and contributes only
+  the NAMESPACE directives (`NAMESPACE` is unchanged). A hand-written
+  `@seealso`/`@author` pair in `R/betaregscale-package.R` that duplicated what
+  roxygen2 already derives from `Authors@R`, `URL` and `BugReports` was removed.
+* `DESCRIPTION` now lists the GitHub repository in `URL` alongside the pkgdown
+  site.
+* The URI of the cited master's dissertation is no longer wrapped in `\url{}` in
+  the `\references` section of the 22 help pages that carry it. The UFPR
+  institutional repository hosting it is down (502 across the whole server, with
+  an official maintenance notice), so the link resolved to an error. The
+  identifier is persistent and the reference unchanged; only the hyperlink markup
+  was dropped, and it will be restored once the repository is back.
+
+## Internal
+
+* Removed the unused Armadillo mixed-effects backend from `src/loglik.cpp`
+  (`betaregscale_loglik_mixed_laplace_cpp()`, `betaregscale_group_modes_cpp()`
+  and the `build_group_index()` / `group_Q()` / `golden_max_group()` /
+  `laplace_group()` helpers, 267 lines). It was reachable from no R code, test or
+  vignette: `brsmm()` uses the Eigen backend exclusively. `RcppExports` were
+  regenerated and the two corresponding help pages removed.
+
+---
+
+# betaregscale 2.7.1
+
+This is a maintenance release focused on correctness, numerical robustness, and
+performance. It carries the fixes from a deep audit of the C++ backends and the R
+interface. No user-facing API changes.
+
+## Bug fixes
+
+* Fixed the inverse link for the precision (dispersion) submodel, which could return a
+  negative shape near the origin; the dispersion parameter is now always positive.
+* Corrected deviance residuals to use the proper saturated-model log-likelihood (affecting
+  `residuals()` and the diagnostic plots for both `brs` and `brsmm`). Negative discrepancies
+  are now handled via `sqrt(abs(...))` rather than being silently truncated to zero.
+* `predict.brs()` now detects a variable-dispersion model from the model's term labels
+  instead of the number of parameters, fixing incorrect predictions for some fits.
+* The `sqrt` link for the precision submodel now clamps the linear predictor to be
+  non-negative, preserving the correct gradient sign during optimization.
+* Mixed-effects mode finding (`brsmm`) is substantially more robust: the Newton-Raphson step
+  is accepted only when it improves the objective, the Hessian regularization is now
+  proportional to the smallest eigenvalue of `-H`, and non-finite proposed steps are rejected
+  before evaluation, preventing `NaN`/`Inf` crashes.
+* The adaptive Gauss-Hermite (AGHQ) integration grid now uses 64-bit indexing to prevent an
+  integer-overflow crash for four or more random-effect dimensions, and the quasi-Monte Carlo
+  prime table was expanded (20 to 50 primes) to keep Halton sequences uncorrelated in higher
+  dimensions.
+* Halton quantiles are clamped to `(1e-9, 1 - 1e-9)` to avoid infinite values at the boundary.
+
+## Improvements
+
+* The optimizer now emits a warning when it fails to converge in `brs()` and `brsmm()`.
+* Pseudo-R2 reporting adds a caution note when more than 50% of observations are censored.
+* Link evaluation no longer constructs `stats::make.link()` objects on every call:
+  `apply_inv_link()` uses direct closed-form formulas, and a new `apply_link()` provides the
+  forward transform, used across the fitting, methods, and plotting code.
+* `brs_check()` is fully vectorized (no R-level loop) and `brs_prep()` uses `vapply()` with a
+  vectorized `NA` guard.
+* Starting values: `compute_start()` uses a moment-based estimate for the precision intercept
+  (avoiding a second GLM fit), and `brsmm()` initializes the random-effect standard deviation
+  from the between-group variance.
+* `brs_coef()` now formally signals its deprecation via `.Deprecated("brs_est")`.
+* `vcov.brs()` warns when it cannot compute a finite covariance matrix (e.g., when `MASS` is
+  unavailable for the generalized-inverse fallback).
+
+## Internal
+
+* Extracted a shared C++ header (`src/brs_common.h`) to remove duplicated code between the
+  Armadillo and Eigen backends, and documented the numerical tolerance constants.
+* The Eigen backend reuses a single pre-allocated workspace vector when forming the numerical
+  Hessian.
+* `src/Makevars` and `src/Makevars.win` no longer define `-DARMA_NO_DEBUG`, enabling Armadillo
+  bounds checking.
+* The internal `.brsmm_loglik_eigen` entry point is exported with a leading dot to keep it out
+  of the public namespace.
+
+---
+
+# betaregscale 2.7.0
+
+## New features
+
+* `brsmm()` now supports the `"aghq"` and `"qmc"` integration methods with
+  **multivariate** random effects. Previously both were restricted to a single
+  random-effects dimension and `brsmm()` raised an error for
+  `random = ~ 1 + x | group` unless `int_method = "laplace"`. The Eigen backend now
+  builds a Cartesian adaptive Gauss-Hermite grid and prime-based multidimensional
+  Halton sequences of the required dimension, so all three integration methods are
+  available for any random-effects structure.
+  * For `int_method = "aghq"` the grid has `n_points^q_re` nodes; `brsmm()` stops with
+    an informative message if that exceeds 500,000, suggesting a smaller `n_points`
+    or `int_method = "qmc"`.
+  * `int_method = "qmc"` supports up to 50 random-effects dimensions.
+* `autoplot.brsmm()` and `autoplot.brs()` gain three new arguments:
+  * `theme`: accepts any ggplot2 theme object or function (default `ggplot2::theme_minimal()`),
+    replacing the hardcoded theme in all 8 internal `brsmm` and 4 internal `brs` plot helpers.
+  * `title`, `xlab`, `ylab`: override individual plot labels via `ggplot2::labs()`.
+  * `type = "all"`: renders every available panel in a single `gridExtra::grid.arrange()` grid.
+  * `ncol`: controls the number of columns when `type = "all"`.
+  * `...`: passes additional named arguments to `ggplot2::theme()` on top of the base theme.
+* `autoplot.brsmm()` adds `type = "shrinkage"`: scatter of Laplace posterior modes
+  versus naïve per-group logit-mean deviations, with identity line and loess smoother.
+* `autoplot.brsmm()` updates `type = "ranef_caterpillar"`: error bars now show ±1.96 × Model SD
+  (marginal standard deviation from the `D` covariance matrix).
+* `plot.brsmm()` adds two new base R diagnostic panels:
+  * `which = 7`: Q-Q normal plot of random-effect posterior modes.
+  * `which = 8`: dotchart caterpillar of posterior modes (ordered by value).
+* `brsmm_re_study()` now returns `$icc`: intraclass correlation coefficient on the
+  latent logistic scale (`σ²_b / (σ²_b + π²/3)`).
+* `print.brsmm_re_study()` now displays a VarCorr-style table (Std.Dev., Corr) and
+  the ICC alongside the existing shrinkage and normality diagnostics.
+
+## Improvements
+
+* Coefficient display: `print.summary.brsmm()`, `print.brsmm()`, `print.summary.brs()`,
+  and `print.brs()` now apply cosmetic name cleaners that strip internal prefixes such as
+  `(phi)_` from precision coefficients and convert Cholesky-factor internal names
+  (e.g., `(re_chol_logsd)_X|g`) to readable `logSD.X|g` / `cov.X:Y|g` forms.
+* Calibration plots (`autoplot.brs` and `autoplot.brsmm`) now map `linewidth = n`
+  for `geom_line()` instead of the deprecated `size` aesthetic, eliminating the
+  ggplot2 ≥ 3.4.0 deprecation warning.
+
+## Testing
+
+* Added `tests/testthat/test-re-and-autoplot-improvements.R` with 15 new tests covering:
+  `.pretty_phi_names()`, `.pretty_re_names()`, `brsmm_re_study()` ICC and VarCorr output,
+  `plot.brsmm()` panels 7 and 8, `autoplot.brsmm()` and `autoplot.brs()` title/xlab/ylab,
+  theme arg (object and function), `type = "all"`, `...` forwarding.
+
+---
+
 # betaregscale 2.6.9
+
 
 ## CRAN resubmission
 
@@ -6,7 +253,12 @@
 * Added missing `\value`, `\seealso`, and `\examples{\donttest{...}}` tags to multiple S3 method documentation files (`print.summary`, `residuals`, `summary`, `vcov`, `ranef`) to ensure full CRAN policy compliance.
 * Translated remaining Portuguese text into English in the mixed-effects vignette (`vignettes/brs-mm.Rmd`).
 * Corrected `ranef()` usage in vignettes to correctly call the generic function.
-* Minor mathematical formatting and typographical fixes (e.g., en-dashes for page ranges) in `README.md` references.# betaregscale 2.6.8
+* Fixed mathematical formulas rendering in `README.md` to be fully compatible with GitHub Markdown, and updated `pkgdown` site build configuration to load `betaregscale` appropriately during vignette setups.
+* Minor mathematical formatting and typographical fixes (e.g., en-dashes for page ranges) in `README.md` references.
+
+---
+
+# betaregscale 2.6.8
 
 ## New features
 * Completed S3 method standardization for `brsmm` (mixed-effects) objects to mirror the interface of `brs` (fixed-effects) objects:
