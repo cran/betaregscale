@@ -11,12 +11,13 @@ brs_cv(formula, data, k = 5L, repeats = 1L, ...)
 
 \item{data}{Data frame.}
 
-\item{k}{Number of folds.}
+\item{k}{Number of folds (default 5).}
 
-\item{repeats}{Number of repeated k-fold runs.}
+\item{repeats}{Number of repeated k-fold runs (default 1); each repeat
+draws new folds with the current RNG state.}
 
 \item{...}{Additional arguments forwarded to \code{\link{brs}}
-(e.g., \code{repar}, \code{link}, \code{method}).}
+(e.g., \code{repar}, \code{link}, \code{interval}, \code{method}).}
 }
 \value{
 A data frame with one row per fold and columns:
@@ -31,27 +32,35 @@ Performs repeated k-fold cross-validation for \code{\link{brs}} models.
 The \code{log_score} is the mean log predictive contribution under the
 complete likelihood contribution implied by each observation's
 censoring type (\code{delta}).
+
+With \code{cutpoints = "boundary"} in \code{...}, held-out rows use the
+cells of the training fit's cutpoints. A training fold without one of the
+scores 0, 1, \eqn{K - 1} or \eqn{K} cannot be fitted: its row has
+\code{converged = FALSE} and the message in \code{error}.
 }
 \examples{
-\donttest{
-dat <- data.frame(
-  y = c(
-    0, 5, 20, 50, 75, 90, 100, 30, 60, 45,
-    10, 40, 55, 70, 85, 25, 35, 65, 80, 15
-  ),
-  x1 = rep(c(1, 2), 10),
-  x2 = rep(c(0, 0, 1, 1), 5)
-)
-prep <- brs_prep(dat, ncuts = 100)
-cv <- brs_cv(y ~ x1, data = prep, k = 3, repeats = 1)
-cv
-}
+# Synthetic NRS-11 scores: 4 groups x 3 times. Simulated, not real data.
+set.seed(3)
+nrs <- expand.grid(id = 1:40, time = c("6h", "12h", "24h"))
+nrs$group <- factor(paste0("g", (nrs$id - 1) \%\% 4 + 1))
+eta <- -1.3 + c(0, 0.75, 0.3)[nrs$time] + c(0, -0.1, 0.05, 0.1)[nrs$group]
+shp <- brs_repar(mu = plogis(eta), phi = 0.3, repar = 2)
+nrs$y <- round(10 * rbeta(nrow(nrs), shp$shape1, shp$shape2))
+
+# 3-fold CV of two nested models, time only (m1) and time + group (m2);
+# log_score is the mean held-out log-likelihood contribution (higher is better)
+set.seed(5)
+cv1 <- brs_cv(y ~ time, data = nrs, k = 3, ncuts = 10)
+set.seed(5)
+cv2 <- brs_cv(y ~ time + group, data = nrs, k = 3, ncuts = 10)
+c(m1 = mean(cv1$log_score), m2 = mean(cv2$log_score))
+cv2
 
 }
 \references{
 Lopes, J. E. (2023). \emph{Modelos de regressao beta para dados de escala}.
 Master's dissertation, Universidade Federal do Parana, Curitiba.
-URI: https://hdl.handle.net/1884/86624.
+URI: https://acervodigital.ufpr.br/xmlui/handle/1884/86624.
 
 Hawker, G. A., Mian, S., Kendzerska, T., and French, M. (2011).
 Measures of adult pain: Visual Analog Scale for Pain (VAS Pain),
@@ -68,4 +77,7 @@ Visual Analogue Scales for assessment of pain intensity in adults:
 a systematic literature review.
 Journal of Pain and Symptom Management, 41(6), 1073-1093.
 \doi{10.1016/j.jpainsymman.2010.08.016}
+}
+\seealso{
+\code{\link{brsmm_cv}} for mixed models (folds by group).
 }

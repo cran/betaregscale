@@ -2,7 +2,7 @@
 % Please edit documentation in R/RcppExports.R
 \name{.brs_grad_fixed_cpp}
 \alias{.brs_grad_fixed_cpp}
-\title{C++ gradient for fixed-dispersion log-likelihood}
+\title{C++ gradient for the fixed-dispersion log-likelihood}
 \usage{
 .brs_grad_fixed_cpp(
   param,
@@ -17,30 +17,26 @@
 )
 }
 \arguments{
-\item{param}{Parameter vector (same layout as loglik function).}
+\item{param}{Numeric vector: \code{ncol(X)} coefficients, then phi (link scale).}
 
 \item{X}{Design matrix (n x p).}
 
-\item{y_left}{Left endpoints.}
+\item{y_left, y_right}{Interval endpoints on (0, 1).}
 
-\item{y_right}{Right endpoints.}
+\item{yt}{Exact response on (0, 1) (used when \code{delta = 0}).}
 
-\item{yt}{Midpoint responses.}
+\item{delta}{Integer censoring indicators (0,1,2,3).}
 
-\item{delta}{Integer censoring indicators.}
+\item{link_mu_code, link_phi_code}{Integer link codes (see \code{link_to_code}).}
 
-\item{link_mu_code}{Integer mean link code.}
-
-\item{link_phi_code}{Integer dispersion link code.}
-
-\item{repar}{Integer reparameterization type.}
+\item{repar}{Integer reparameterization type (0, 1, or 2).}
 }
 \value{
 Numeric gradient vector of length \code{ncol(X) + 1}.
 }
 \description{
-Returns the gradient vector of the log-likelihood with
-  respect to all parameters (beta coefficients + scalar phi), using
-  a central-difference numerical approximation (step = 1e-6).
+Chain rule on the linear predictors:
+  \code{crossprod(X, d_mu)} and \code{sum(d_phi)}, with per-observation
+  derivatives by Richardson central differences (brs_deriv.h).
 }
 \keyword{internal}

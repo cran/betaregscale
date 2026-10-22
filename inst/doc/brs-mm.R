@@ -2,301 +2,87 @@
 knitr::opts_chunk$set(
   collapse = TRUE,
   comment = "#>",
-  fig.width = 10,
+  fig.width = 7,
   fig.height = 5,
-  fig.align = "center",
-  warning = FALSE,
-  message = FALSE,
-  digits = 4
+  fig.align = "center"
 )
-
-kbl10 <- function(x, n = 10, digits = 4, ...) {
-  knitr::kable(utils::head(as.data.frame(x), n), digits = digits, align = "c", ...)
-}
 
 ## ----library------------------------------------------------------------------
 library(betaregscale)
 
-## ----simulate-data------------------------------------------------------------
-sim_brsmm_data <- function(seed = 3501L, g = 24L, ni = 12L,
-                           beta = c(0.20, 0.65),
-                           gamma = c(-0.15),
-                           sigma_b = 0.55) {
-  set.seed(seed)
-  id <- factor(rep(seq_len(g), each = ni))
-  n <- length(id)
-  x1 <- rnorm(n)
+## ----sim----------------------------------------------------------------------
+d <- expand.grid(visit = 1:4, id = 1:30)
+d$tc <- (d$visit - 2.5) / 1.5
+d$trt <- as.integer(d$id %% 2 == 0)
+set.seed(7)
+s <- brsmm_sim(~ tc + trt, random = ~ 1 + tc | id, data = d,
+               beta = c(-0.3, -0.4, -0.5), phi = qlogis(0.15),
+               re_sd = c(0.8, 0.3), re_cor = 0.3, ncuts = 10)
+head(s)
+attr(s, "truth")$par
 
-  b_true <- rnorm(g, mean = 0, sd = sigma_b)
-  eta_mu <- beta[1] + beta[2] * x1 + b_true[as.integer(id)]
-  eta_phi <- rep(gamma[1], n)
+## ----fit----------------------------------------------------------------------
+fit_ri <- brsmm(y ~ tc + trt, random = ~ 1 | id, data = s)
+fit_rs <- brsmm(y ~ tc + trt, random = ~ 1 + tc | id, data = s)
+summary(fit_rs)
 
-  mu <- plogis(eta_mu)
-  phi <- plogis(eta_phi)
-  shp <- brs_repar(mu = mu, phi = phi, repar = 2)
-  y <- round(stats::rbeta(n, shp$shape1, shp$shape2) * 100)
+## ----methods------------------------------------------------------------------
+fit_aghq <- brsmm(y ~ tc + trt, random = ~ 1 | id, data = s,
+                  int_method = "aghq", n_points = 7)
+fit_qmc <- brsmm(y ~ tc + trt, random = ~ 1 | id, data = s,
+                 int_method = "qmc", qmc_points = 256)
+round(cbind(laplace = c(coef(fit_ri), logLik = logLik(fit_ri)),
+            aghq = c(coef(fit_aghq), logLik = logLik(fit_aghq)),
+            qmc = c(coef(fit_qmc), logLik = logLik(fit_qmc))), 4)
 
-  list(
-    data = data.frame(y = y, x1 = x1, id = id),
-    truth = list(beta = beta, gamma = gamma, sigma_b = sigma_b, b = b_true)
-  )
-}
+## ----ranef--------------------------------------------------------------------
+head(ranef(fit_rs))
+fit_rs$random$D
 
-sim <- sim_brsmm_data(
-  g = 12,
-  ni = 20,
-  beta = c(0.20, 0.65),
-  gamma = c(-0.15),
-  sigma_b = 0.55
-)
-str(sim$data)
+## ----re-study-----------------------------------------------------------------
+brsmm_re_study(fit_rs)
 
-## ----fit-brsmm----------------------------------------------------------------
-fit_mm <- brsmm(
-  y ~ x1,
-  random = ~ 1 | id,
-  data = sim$data,
-  repar = 2,
-  int_method = "laplace",
-  method = "BFGS",
-  control = list(maxit = 1000)
-)
+## ----re-plot, fig.height = 4--------------------------------------------------
+autoplot.brsmm(fit_rs, type = "ranef_caterpillar")
 
-summary(fit_mm)
+## ----anova--------------------------------------------------------------------
+fit_0 <- brs(y ~ tc + trt, data = s)
+anova(fit_0, fit_ri, fit_rs)
 
-## ----fit-brsmm-random-slope---------------------------------------------------
-fit_mm_rs <- brsmm(
-  y ~ x1,
-  random = ~ 1 + x1 | id,
-  data = sim$data,
-  repar = 2,
-  int_method = "laplace",
-  method = "BFGS",
-  control = list(maxit = 1200)
-)
+## ----ic-----------------------------------------------------------------------
+AIC(fit_0, fit_ri, fit_rs)
+BIC(fit_ri, fit_rs)
+BIC(fit_ri, fit_rs, n = "groups")
 
-summary(fit_mm_rs)
+## ----predict------------------------------------------------------------------
+nd <- data.frame(tc = 0, trt = 1, id = c(1, 999))
+predict(fit_ri, newdata = nd, type = "expected_score")
 
-## ----random-covariance--------------------------------------------------------
-kbl10(fit_mm_rs$random$D)
-kbl10(
-  data.frame(term = names(fit_mm_rs$random$sd_b), sd = as.numeric(fit_mm_rs$random$sd_b)),
-  digits = 4
-)
-kbl10(head(ranef(fit_mm_rs), 10))
+## ----marginal-----------------------------------------------------------------
+nd <- data.frame(tc = c(-1, 1), trt = 1)
+brs_marginal(fit_ri, nd, type = "expected_score")
+brs_marginal(fit_ri, nd, type = "expected_score", conditional = TRUE)
 
-## ----ranef-study--------------------------------------------------------------
-re_study <- brsmm_re_study(fit_mm_rs)
-print(re_study)
-kbl10(re_study$summary)
-kbl10(re_study$D)
-kbl10(re_study$Corr)
+## ----marginal-contrast--------------------------------------------------------
+brs_marginal(fit_ri, nd, type = "exceed", k = 5, contrast = c(2, 1))
 
-## ----ranef-visuals------------------------------------------------------------
-if (requireNamespace("ggplot2", quietly = TRUE)) {
-  autoplot.brsmm(fit_mm_rs, type = "ranef_caterpillar")
-  autoplot.brsmm(fit_mm_rs, type = "ranef_density")
-  autoplot.brsmm(fit_mm_rs, type = "ranef_pairs")
-  autoplot.brsmm(fit_mm_rs, type = "ranef_qq")
-}
+## ----residuals----------------------------------------------------------------
+set.seed(1)
+res <- sapply(c("conditional", "marginal", "posterior"), function(r)
+  residuals(fit_ri, type = "rqr", re = r))
+round(rbind(mean = colMeans(res), sd = apply(res, 2, sd)), 3)
 
-## ----methods-coef-------------------------------------------------------------
-kbl10(
-  data.frame(
-    parameter = names(coef(fit_mm, model = "full")),
-    estimate = as.numeric(coef(fit_mm, model = "full"))
-  ),
-  digits = 4
-)
-kbl10(
-  data.frame(
-    log_sigma_b = as.numeric(coef(fit_mm, model = "random")),
-    sigma_b = as.numeric(exp(coef(fit_mm, model = "random")))
-  ),
-  digits = 4
-)
-kbl10(head(ranef(fit_mm), 10))
+## ----cv-----------------------------------------------------------------------
+cv_ri <- brsmm_cv(y ~ tc + trt, random = ~ 1 | id, data = s, k = 3, seed = 1)
+cv_ri
+folds <- attr(cv_ri, "folds")[[1]]
+cv_rs <- brsmm_cv(y ~ tc + trt, random = ~ 1 + tc | id, data = s,
+                  folds = folds)
+c(ri = attr(cv_ri, "log_score"), rs = attr(cv_rs, "log_score"))
 
-## ----methods-coef-rs----------------------------------------------------------
-kbl10(
-  data.frame(
-    parameter = names(coef(fit_mm_rs, model = "random")),
-    estimate = as.numeric(coef(fit_mm_rs, model = "random"))
-  ),
-  digits = 4
-)
-kbl10(fit_mm_rs$random$D)
-
-## ----methods-summary----------------------------------------------------------
-vc <- vcov(fit_mm)
-dim(vc)
-
-sm <- summary(fit_mm)
-kbl10(sm$coefficients)
-
-kbl10(
-  data.frame(
-    logLik = as.numeric(logLik(fit_mm)),
-    AIC = AIC(fit_mm),
-    BIC = BIC(fit_mm),
-    nobs = nobs(fit_mm)
-  ),
-  digits = 4
-)
-
-## ----methods-predict----------------------------------------------------------
-kbl10(
-  data.frame(
-    mu_hat = head(fitted(fit_mm, type = "mu")),
-    phi_hat = head(fitted(fit_mm, type = "phi")),
-    pred_mu = head(predict(fit_mm, type = "response")),
-    pred_eta = head(predict(fit_mm, type = "link")),
-    pred_phi = head(predict(fit_mm, type = "precision")),
-    pred_var = head(predict(fit_mm, type = "variance"))
-  ),
-  digits = 4
-)
-
-kbl10(
-  data.frame(
-    res_response = head(residuals(fit_mm, type = "response")),
-    res_pearson = head(residuals(fit_mm, type = "pearson"))
-  ),
-  digits = 4
-)
-
-## ----methods-plot-------------------------------------------------------------
-plot(fit_mm, which = 1:4, type = "pearson")
-
-if (requireNamespace("ggplot2", quietly = TRUE)) {
-  plot(fit_mm, which = 1:2, gg = TRUE)
-}
-
-## ----methods-autoplot---------------------------------------------------------
-if (requireNamespace("ggplot2", quietly = TRUE)) {
-  autoplot.brsmm(fit_mm, type = "calibration")
-  autoplot.brsmm(fit_mm, type = "score_dist")
-  autoplot.brsmm(fit_mm, type = "ranef_qq")
-  autoplot.brsmm(fit_mm, type = "residuals_by_group")
-}
-
-## ----methods-newdata----------------------------------------------------------
-nd <- sim$data[1:8, c("x1", "id")]
-kbl10(
-  data.frame(pred_seen = as.numeric(predict(fit_mm, newdata = nd, type = "response"))),
-  digits = 4
-)
-
-nd_unseen <- nd
-nd_unseen$id <- factor(rep("new_cluster", nrow(nd_unseen)))
-kbl10(
-  data.frame(pred_unseen = as.numeric(predict(fit_mm, newdata = nd_unseen, type = "response"))),
-  digits = 4
-)
-
-## ----methods-newdata-rs-------------------------------------------------------
-kbl10(
-  data.frame(pred_rs_seen = as.numeric(predict(fit_mm_rs, newdata = nd, type = "response"))),
-  digits = 4
-)
-kbl10(
-  data.frame(pred_rs_unseen = as.numeric(predict(fit_mm_rs, newdata = nd_unseen, type = "response"))),
-  digits = 4
-)
-
-## ----wald-tests---------------------------------------------------------------
-sm <- summary(fit_mm)
-kbl10(sm$coefficients)
-
-## ----lr-evolution-------------------------------------------------------------
-# Base model without a random effect
-fit_brs <- brs(
-  y ~ x1,
-  data = sim$data,
-  repar = 2
-)
-
-# Reuse the mixed models already fitted:
-# fit_mm    : random = ~ 1 | id
-# fit_mm_rs : random = ~ 1 + x1 | id
-
-tab_lr <- anova(fit_brs, fit_mm, fit_mm_rs, test = "Chisq")
-kbl10(
-  data.frame(model = rownames(tab_lr), tab_lr, row.names = NULL),
-  digits = 4
-)
-
-## ----quick-diagnostics--------------------------------------------------------
-r <- residuals(fit_mm, type = "pearson")
-kbl10(
-  data.frame(
-    mean = mean(r),
-    sd = stats::sd(r),
-    q025 = as.numeric(stats::quantile(r, 0.025)),
-    q975 = as.numeric(stats::quantile(r, 0.975))
-  ),
-  digits = 4
-)
-
-## ----recovery-single----------------------------------------------------------
-est <- c(
-  beta0 = unname(coef(fit_mm, model = "mean")[1]),
-  beta1 = unname(coef(fit_mm, model = "mean")[2]),
-  sigma_b = unname(exp(coef(fit_mm, model = "random")))
-)
-
-true <- c(
-  beta0 = sim$truth$beta[1],
-  beta1 = sim$truth$beta[2],
-  sigma_b = sim$truth$sigma_b
-)
-
-recovery_table <- data.frame(
-  parameter = names(true),
-  true = as.numeric(true),
-  estimate = as.numeric(est[names(true)]),
-  bias = as.numeric(est[names(true)] - true)
-)
-kbl10(recovery_table)
-
-## ----recovery-montecarlo, eval = FALSE----------------------------------------
-# mc_recovery <- function(R = 50L, seed = 7001L) {
-#   set.seed(seed)
-#   out <- vector("list", R)
-# 
-#   for (r in seq_len(R)) {
-#     sim_r <- sim_brsmm_data(seed = seed + r)
-#     fit_r <- brsmm(
-#       y ~ x1,
-#       random = ~ 1 | id,
-#       data = sim_r$data,
-#       repar = 2,
-#       int_method = "laplace",
-#       method = "BFGS",
-#       control = list(maxit = 1000)
-#     )
-# 
-#     out[[r]] <- c(
-#       beta0 = unname(coef(fit_r, model = "mean")[1]),
-#       beta1 = unname(coef(fit_r, model = "mean")[2]),
-#       sigma_b = unname(exp(coef(fit_r, model = "random")))
-#     )
-#   }
-# 
-#   est <- do.call(rbind, out)
-#   truth <- c(beta0 = 0.20, beta1 = 0.65, sigma_b = 0.55)
-# 
-#   data.frame(
-#     parameter = colnames(est),
-#     truth = as.numeric(truth[colnames(est)]),
-#     mean_est = colMeans(est),
-#     bias = colMeans(est) - truth[colnames(est)],
-#     rmse = sqrt(colMeans((sweep(est, 2, truth[colnames(est)], "-"))^2))
-#   )
-# }
-# 
-# kbl10(mc_recovery(R = 50))
-
-## ----run-tests, eval = FALSE--------------------------------------------------
-# devtools::test(filter = "brsmm")
+## ----simulate-----------------------------------------------------------------
+sims <- simulate(fit_ri, nsim = 50, seed = 1)
+obs <- c(p0 = mean(s$y == 0), p10 = mean(s$y == 10))
+sim_p <- rbind(p0 = colMeans(sims == 0), p10 = colMeans(sims == 10))
+cbind(observed = obs, t(apply(sim_p, 1, quantile, c(0.05, 0.95))))
 

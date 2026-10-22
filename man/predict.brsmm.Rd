@@ -7,7 +7,8 @@
 \method{predict}{brsmm}(
   object,
   newdata = NULL,
-  type = c("response", "link", "precision", "variance", "quantile"),
+  type = c("response", "link", "precision", "variance", "quantile", "score",
+    "expected_score"),
   at = 0.5,
   ...
 )
@@ -18,7 +19,13 @@
 \item{newdata}{Optional data frame.}
 
 \item{type}{Character: \code{"response"} (default), \code{"link"},
-\code{"precision"}, \code{"variance"}, or \code{"quantile"}.}
+\code{"precision"}, \code{"variance"}, \code{"quantile"},
+\code{"score"} or \code{"expected_score"}. \code{"score"} is the latent
+score of the fit's \code{interval} at the conditional mean (support
+\eqn{(0, K)}, \eqn{(0, K + 1)} or \eqn{(-1, K)}; about 0.5 above/below
+the expected recorded score under \code{"right"}/\code{"left"});
+\code{"expected_score"} is the expected recorded score
+\eqn{\sum_s s\, P(S = s)}. Details: \code{\link{predict.brs}}.}
 
 \item{at}{Numeric vector of probabilities for quantile
 predictions (default 0.5).}
@@ -26,7 +33,10 @@ predictions (default 0.5).}
 \item{...}{Currently ignored.}
 }
 \value{
-Numeric vector.
+Numeric vector, except when \code{type = "quantile"} and
+  \code{at} has length greater than 1, in which case a numeric matrix
+  with one column per requested quantile (named \code{q_<value>}, e.g.
+  \code{"q_0.5"}) and one row per observation.
 }
 \description{
 Predict from a brsmm model
@@ -50,5 +60,6 @@ head(predict(fit, type = "precision"))
 }
 \seealso{
 \code{\link{brsmm}}, \code{\link{fitted.brsmm}},
-  \code{\link{brs_predict_scoreprob}}
+  \code{\link{brs_predict_scoreprob}}; \code{\link{brs_marginal}} for
+  population-averaged (marginal) quantities with standard errors
 }

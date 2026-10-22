@@ -8,116 +8,216 @@ brsmm(
   formula,
   random = ~1 | id,
   data,
-  link = "logit",
-  link_phi = "logit",
+  link = NULL,
+  link_phi = NULL,
   repar = 2L,
-  ncuts = 100L,
-  lim = 0.5,
+  ncuts = NULL,
+  lim = NULL,
   int_method = c("laplace", "aghq", "qmc"),
   n_points = 11L,
   qmc_points = 1024L,
   start = NULL,
   method = c("BFGS", "L-BFGS-B"),
-  hessian_method = c("numDeriv", "optim"),
-  control = list(maxit = 2000L)
+  hessian_method = c("cpp", "numDeriv", "optim"),
+  control = list(maxit = 2000L),
+  interval = NULL,
+  cutpoints = c("fixed", "boundary")
 )
 }
 \arguments{
-\item{formula}{Model formula. Supports one- or two-part formulas:
-\code{y ~ x1 + x2} or \code{y ~ x1 + x2 | z1 + z2}.}
+\item{formula}{Model formula: \code{y ~ x1 + x2} or
+\code{y ~ x1 + x2 | z1 + z2} (see \code{\link{brs}}).}
 
-\item{random}{Random-effects specification of the form
-\code{~ terms | group}, e.g. \code{~ 1 | id} or \code{~ 1 + x | id}.}
+\item{random}{Random-effects formula \code{~ terms | group}, e.g.
+\code{~ 1 | id} or \code{~ 1 + x | id}.}
 
-\item{data}{Data frame.}
+\item{data}{Data frame (raw scores, or the output of
+\code{\link{brs_prep}}).}
 
-\item{link}{Mean link function.}
+\item{link, link_phi}{Links for the first and second parameter;
+\code{NULL} (default) selects those implied by \code{repar} (see
+\code{\link{brs}}).}
 
-\item{link_phi}{Precision link function.}
+\item{repar}{Parameterization (0, 1 or 2); see \code{\link{brs_repar}}.}
 
-\item{repar}{Beta reparameterization code (0, 1, 2).}
+\item{ncuts}{Integer \eqn{K}: the maximum score (scale
+\eqn{0, \ldots, K}). \code{NULL} (default) uses the value stored by
+\code{\link{brs_prep}}, or 100; an explicit different value is ignored
+with a warning.}
 
-\item{ncuts}{Number of categories on the original scale.}
+\item{lim}{Half-width of the cell in \eqn{(0, 0.5]} (\code{interval =
+"mid"} only); \code{NULL} uses the stored value, or 0.5.}
 
-\item{lim}{Half-width used to construct interval endpoints.}
+\item{int_method}{\code{"laplace"} (default), \code{"aghq"} or
+\code{"qmc"}; see Details.}
 
-\item{int_method}{Integration method: \code{"laplace"} (default),
-\code{"aghq"}, or \code{"qmc"}.}
+\item{n_points}{Nodes per dimension for \code{"aghq"} (default 11).}
 
-\item{n_points}{Number of quadrature points for \code{int_method="aghq"}.
-Ignored for other methods. Default is 11.}
+\item{qmc_points}{Halton points for \code{"qmc"} (default 1024).}
 
-\item{qmc_points}{Number of QMC points for \code{int_method="qmc"}.
-Default is 1024.}
+\item{start}{Optional starting vector: fixed effects, precision
+coefficients, then the packed Cholesky parameters.}
 
-\item{start}{Optional numeric vector of starting values
-(\code{beta}, \code{gamma}, and packed lower-Cholesky random parameters).}
+\item{method}{\code{"BFGS"} (default) or \code{"L-BFGS-B"}.}
 
-\item{method}{Optimizer passed to \code{\link[stats]{optim}}.}
+\item{hessian_method}{\code{"cpp"} (default; Richardson differences of
+the compiled gradient), \code{"numDeriv"} or \code{"optim"}.}
 
-\item{hessian_method}{\code{"numDeriv"} (default) or \code{"optim"}.}
+\item{control}{Control list for \code{\link[stats]{optim}}, merged into
+the default \code{list(maxit = 2000L)}.}
 
-\item{control}{Control list for \code{\link[stats]{optim}}.}
+\item{interval}{\code{"mid"}, \code{"right"} or \code{"left"} (see
+\code{\link{brs_check}}); \code{NULL} uses the stored value, or
+\code{"mid"}.}
+
+\item{cutpoints}{\code{"fixed"} (default) or \code{"boundary"}: also
+estimate the cutpoints between scores 0 and 1 and between \eqn{K - 1} and
+\eqn{K} (section 'Boundary cutpoints' of \code{\link{brs}}; same
+requirements). Their two parameters come last in \code{coef()}. The
+gradient in them is a Richardson central difference of the marginal
+log-likelihood (steps \eqn{10^{-3}\max(1, |g|)} and half); the
+Hessian (\code{"cpp"}) adds to the compiled block the
+\code{numDeriv::jacobian()} of the compiled gradient in the cutpoint
+parameters and the \code{numDeriv::hessian()} of the marginal
+log-likelihood in them.}
 }
 \value{
-An object of class \code{"brsmm"}.
+An object of class \code{"brsmm"} with the components of a
+  \code{"brs"} fit (\code{par}, \code{coefficients} with a \code{random}
+  part, \code{value}, \code{hessian}, \code{diagnostics}, ...) and
+  \code{random} (group variable, levels, conditional modes \code{mode_b},
+  \code{D}, \code{L} and the SDs \code{sd_b}), \code{ngroups},
+  \code{int_method}, \code{cutpoints} and \code{cut} (as in
+  \code{\link{brs}}).
 }
 \description{
-Fits a beta interval-censored mixed model with Gaussian random
-intercepts/slopes using marginal maximum likelihood. The implementation supports
-random-effects formulas such as \code{~ 1 | group} and \code{~ 1 + x | group},
-and offers three integration methods for the
-random effects: Laplace approximation, Adaptive Gauss-Hermite Quadrature
-(AGHQ), and Quasi-Monte Carlo (QMC).
+Beta interval regression (\code{\link{brs}}) with Gaussian random effects
+in the linear predictor of the first parameter (the mean, or the shape
+\eqn{p} under \code{repar = 0}), fitted by marginal maximum likelihood.
+\code{random = ~ 1 | id} gives a random intercept per group,
+\code{~ 1 + x | id} a random intercept and slope with a free correlation.
 }
 \details{
-The conditional contribution for each observation follows the same mixed
-censoring likelihood used by \code{\link{brs}}:
+For group \eqn{g} with observations \eqn{i}, the model is
+\deqn{g_1(\mu_{gi}) = x_{gi}^\top \beta + x_{r,gi}^\top b_g, \qquad
+  g_2(\phi_{gi}) = z_{gi}^\top \gamma, \qquad b_g \sim N(0, D),}
+with the censored contributions of \code{\link{brs}}. The marginal
+log-likelihood is \eqn{\sum_g \log \int \exp\{h_g(b)\}\, db}, where
+\eqn{h_g(b) = \sum_i \ell_{gi}(b) + \log \varphi(b; 0, D)}. The integral
+is computed around the mode \eqn{\hat b_g} of \eqn{h_g}, with
+\eqn{H_g = -\partial^2 h_g / \partial b\, \partial b^\top} there:
+\describe{
+  \item{\code{"laplace"}}{\eqn{h_g(\hat b_g) + \frac{q}{2}\log(2\pi) -
+    \frac12 \log |H_g|}; fast, accurate when groups are not tiny.}
+  \item{\code{"aghq"}}{adaptive Gauss-Hermite quadrature: a product grid of
+    \code{n_points} nodes per dimension at
+    \eqn{\hat b_g + \sqrt{2}\, H_g^{-1/2} z}, with the symmetric square
+    root \eqn{H_g^{-1/2}} (\code{n_points}\eqn{^q} nodes, at most
+    500000).}
+  \item{\code{"qmc"}}{importance sampling from \eqn{N(\hat b_g, H_g^{-1})}
+    (nodes \eqn{\hat b_g + H_g^{-1/2} z}) on \code{qmc_points} Halton
+    points. It is deterministic and, with two or more random effects,
+    underestimates the log-likelihood (about \eqn{-0.05} at 1024 points
+    in the package's two-effect checks); prefer \code{"aghq"} for up to
+    three random effects.}
+}
+The inner mode is found by a Levenberg--Marquardt Newton method,
+warm-started from the modes of the previous evaluation (the cache is
+cleared at the start of each fit). A group whose curvature is not positive
+definite at its mode adds the penalty value \eqn{-10^6} instead of a
+silently regularized term, and \code{brsmm()} warns.
 
-\enumerate{
-  \item \eqn{\delta=0}: exact contribution via beta density,
-  \item \eqn{\delta=1}: left-censored contribution via beta CDF,
-  \item \eqn{\delta=2}: right-censored contribution via survival CDF,
-  \item \eqn{\delta=3}: interval contribution via CDF difference.
+\eqn{D = LL^\top} is parameterized by its lower Cholesky factor: the
+log of each diagonal entry and the off-diagonal entries as they are
+(\code{(re_chol_logsd)_} and \code{(re_chol)_} in \code{coef()}).
+\code{\link{summary.brsmm}} reports the standard deviations and
+correlations with intervals; \code{\link{brsmm_re_study}} the intraclass
+correlation.
+}
+\section{Estimation}{
+
+\code{\link[stats]{optim}} maximizes the marginal log-likelihood with its
+compiled gradient: the derivative of the chosen approximation by the chain
+rule on the linear predictor and the implicit-function theorem at the group
+modes (including the movement of the quadrature nodes), with
+per-observation derivatives by central differences. The Hessian for
+\code{vcov()} (\code{hessian_method = "cpp"}, the default) is a Richardson
+central difference of that gradient. Starting values: \code{start} when
+given; otherwise those of \code{\link{brs}} for the fixed effects and
+\eqn{\log} of the between-group SD of the cell centers (at least 0.1) for
+the random effects.
 }
 
-For group \eqn{i}, the random-effects vector
-\eqn{\mathbf{b}_i \sim N(\mathbf{0}, D)} is integrated out numerically.
+\section{Diagnostics}{
 
-\itemize{
-  \item \code{"laplace"}: Uses a second-order Laplace approximation at the
-    conditional mode. Fast and generally accurate for \eqn{n_i} large.
-  \item \code{"aghq"}: Adaptive Gauss-Hermite Quadrature. Uses \code{n_points}
-    quadrature nodes centered and scaled by the conditional mode and curvature.
-    More accurate than Laplace, especially for small \eqn{n_i}.
-  \item \code{"qmc"}: Quasi-Monte Carlo integration using a Halton sequence.
-    Uses \code{qmc_points} evaluation points. Suitable for high-dimensional
-    integration (future proofing) or checking robustness.
+The checks of \code{\link{brs}} ('Fit diagnostics') apply, with the
+compiled gradient (a central difference with step \eqn{10^{-3}} if it is
+not finite). In addition:
+\describe{
+  \item{\dQuote{Variance component at the boundary}}{A random-effect term
+    has log SD below \eqn{-6}, or raises the log-likelihood by less than
+    \eqn{10^{-3}} over the same fit with that SD at zero. Its variance is
+    essentially zero; the standard error of its log SD is meaningless. Test
+    the term with \code{\link{anova.brsmm}} (chi-bar-square mixture) and
+    drop it if not needed. When the gain is negative the message adds that
+    SD \eqn{\approx 0} has a higher log-likelihood: \code{optim} stopped
+    short of the maximum.}
+  \item{\dQuote{group(s) have no positive-definite random-effect mode}}{Those
+    groups contribute the penalty value; the fit is not reliable. Simplify
+    the random-effects structure or check the data of those groups.}
 }
+\code{fit$diagnostics} stores \code{re_boundary}, \code{re_gain} and
+\code{inner} (number of such groups, largest gradient norm at the modes).
+Rank-deficient fixed-effect or random-effect design matrices are an error.
 }
+
 \examples{
-\donttest{
-dat <- data.frame(
-  y = c(
-    0, 5, 20, 50, 75, 90, 100, 30, 60, 45,
-    10, 40, 55, 70, 85, 25, 35, 65, 80, 15
-  ),
-  x1 = rep(c(1, 2), 10),
-  id = factor(rep(1:4, each = 5))
-)
-prep <- brs_prep(dat, ncuts = 100)
-fit_mm <- brsmm(y ~ x1, random = ~ 1 | id, data = prep)
-fit_mm
-}
+# Synthetic NRS-11 scores (0-10) of 40 patients at 6h, 12h and 24h;
+# intercepts and time slopes vary by patient. Simulated, not real data.
+set.seed(21)
+nrs <- expand.grid(id = 1:40, time = c("6h", "12h", "24h"))
+nrs$tc <- c(-1, 0, 1)[nrs$time]                 # centered time for the slope
+b0 <- rnorm(40, sd = 0.8)
+b1 <- rnorm(40, sd = 0.5)
+eta <- -1.3 + c(0, 0.75, 0.3)[nrs$time] + b0[nrs$id] + b1[nrs$id] * nrs$tc
+shp <- brs_repar(mu = plogis(eta), phi = 0.2, repar = 2)
+nrs$y <- round(10 * rbeta(nrow(nrs), shp$shape1, shp$shape2))
+
+# Random intercept per patient (Laplace): SD with its interval, no z-test
+m1 <- brsmm(y ~ time, random = ~ 1 | id, data = nrs, ncuts = 10)
+summary(m1)
+
+# Random intercept and slope: SDs and their correlation
+m2 <- brsmm(y ~ time, random = ~ 1 + tc | id, data = nrs, ncuts = 10)
+summary(m2)$varcorr
+head(ranef(m2))
+
+# Is the slope needed? One added random term: the p-value uses the
+# mixture 1/2 chi2(1) + 1/2 chi2(2) (see the printed heading)
+anova(m1, m2)
+
+# A known patient uses its conditional mode; a new one gets b = 0
+nd <- data.frame(time = "12h", tc = 0, id = c(1, 999))
+predict(m2, newdata = nd)
 
 }
 \references{
 Lopes, J. E. (2023). \emph{Modelos de regressao beta para dados de escala}.
 Master's dissertation, Universidade Federal do Parana, Curitiba.
-URI: https://hdl.handle.net/1884/86624.
+URI: https://acervodigital.ufpr.br/xmlui/handle/1884/86624.
 
 Ferrari, S. L. P., and Cribari-Neto, F. (2004).
 Beta regression for modelling rates and proportions.
 \emph{Journal of Applied Statistics}, \bold{31}(7), 799--815.
 \doi{10.1080/0266476042000214501}
+
+Pinheiro, J. C., and Bates, D. M. (1995). Approximations to the
+log-likelihood function in the nonlinear mixed-effects model.
+\emph{Journal of Computational and Graphical Statistics}, \bold{4}(1),
+12--35. \doi{10.1080/10618600.1995.10474663}
+}
+\seealso{
+\code{\link{brs}}, \code{\link{summary.brsmm}},
+  \code{\link{anova.brsmm}}, \code{\link{brsmm_re_study}},
+  \code{\link{ranef.brsmm}}, \code{\link{predict.brsmm}}
 }

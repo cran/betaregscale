@@ -14,10 +14,11 @@ brs_table(
 )
 }
 \arguments{
-\item{...}{Fitted \code{"brs"} objects passed individually.}
+\item{...}{Fitted \code{"brs"} or \code{"brsmm"} objects passed
+individually.}
 
-\item{models}{Optional list of fitted \code{"brs"} objects.
-Use either \code{...} or \code{models}, not both.}
+\item{models}{Optional list of fitted \code{"brs"} or \code{"brsmm"}
+objects. Use either \code{...} or \code{models}, not both.}
 
 \item{include_censoring}{Logical; include censoring counts/proportions.
 Default is \code{TRUE}.}
@@ -33,8 +34,10 @@ Default is \code{TRUE}.}
 A data frame with one row per model.
 }
 \description{
-Builds a comparison table for one or more fitted \code{"brs"} objects,
-summarizing fit statistics and (optionally) censoring composition.
+Builds a comparison table for one or more fitted \code{"brs"} or
+\code{"brsmm"} objects, summarizing fit statistics and (optionally)
+censoring composition. Models of both classes may be mixed in the same
+call.
 }
 \examples{
 \donttest{
@@ -56,7 +59,7 @@ brs_table(null = m1, x1 = m2, sort_by = "AIC")
 \references{
 Lopes, J. E. (2023). \emph{Modelos de regressao beta para dados de escala}.
 Master's dissertation, Universidade Federal do Parana, Curitiba.
-URI: https://hdl.handle.net/1884/86624.
+URI: https://acervodigital.ufpr.br/xmlui/handle/1884/86624.
 
 Hawker, G. A., Mian, S., Kendzerska, T., and French, M. (2011).
 Measures of adult pain: Visual Analog Scale for Pain (VAS Pain),

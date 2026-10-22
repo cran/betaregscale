@@ -10,87 +10,141 @@ brs_sim(
   beta,
   phi = 1/5,
   zeta = NULL,
-  link = "logit",
-  link_phi = "logit",
+  link = NULL,
+  link_phi = NULL,
   ncuts = 100L,
   lim = 0.5,
   repar = 2L,
-  delta = NULL
+  delta = NULL,
+  interval = c("mid", "right", "left"),
+  cutpoints = NULL
 )
 }
 \arguments{
 \item{formula}{Model formula with one (mean) or two parts
-(mean \code{|} precision). A left-hand-side response is allowed but ignored.}
+(mean \code{|} precision).}
 
-\item{data}{Data frame with predictor variables.}
+\item{data}{Data frame with the covariates.}
 
-\item{beta}{Numeric vector of mean-model coefficients.}
+\item{beta}{Coefficients of the first parameter, on its link scale.}
 
-\item{phi}{Scalar dispersion parameter (link scale), used only for one-part
-formulas.}
+\item{phi}{Second parameter on its link scale (one-part formulas).}
 
-\item{zeta}{Numeric vector of precision-model coefficients (link scale),
-required for two-part formulas.}
+\item{zeta}{Coefficients of the second parameter, on its link scale
+(two-part formulas).}
 
-\item{link}{Mean link function.}
+\item{link, link_phi}{Links; \code{NULL} (default) selects those implied by
+\code{repar} (see \code{\link{brs}}).}
 
-\item{link_phi}{Precision link function.}
+\item{ncuts}{Integer \eqn{K}: the maximum score (default 100); scores run
+over \eqn{0, \ldots, K}.}
 
-\item{ncuts}{Number of scale categories.}
+\item{lim}{Half-width of the cell under \code{"mid"} (default 0.5).}
 
-\item{lim}{Half-width used in interval construction.}
+\item{repar}{Parameterization (0, 1 or 2); see \code{\link{brs_repar}}.}
 
-\item{repar}{Reparameterization scheme.}
+\item{delta}{\code{NULL} (default) or one censoring type (0, 1, 2 or 3)
+forced on every row; see Details.}
 
-\item{delta}{Forced censoring type (\code{0,1,2,3}) or \code{NULL}.}
+\item{interval}{\code{"mid"} (default), \code{"right"} or \code{"left"}.}
+
+\item{cutpoints}{\code{NULL} (default: the cells of \code{interval}) or
+\code{c(c_lo, c_hi)}, the boundary cutpoints on \eqn{(0, 1)} between
+scores 0 and 1 and between \eqn{K - 1} and \eqn{K}; they must keep every
+cell non-empty (\eqn{c_{lo} < u_1}, \eqn{c_{hi} > l_{K-1}}). See Details.}
 }
 \value{
 A data frame with columns \code{left}, \code{right}, \code{yt},
-  \code{y}, \code{delta}, plus simulated predictor columns from the model
-  matrices. When \code{delta != NULL}, the output carries
-  \code{attr(, "is_prepared") = TRUE}.
+  \code{y} (score), \code{delta} and the non-intercept columns of the model
+  matrices, with the attributes \code{"is_prepared"}, \code{"ncuts"},
+  \code{"lim"} and \code{"interval"} that \code{\link{brs}} reuses.
 }
 \description{
-Simulates interval-censored responses from fixed- or variable-dispersion
-beta regression models.
+Simulates scores on \eqn{0, 1, \ldots, K} (\eqn{K =} \code{ncuts}) from a
+fixed- or variable-dispersion beta regression, coarsened exactly as the
+likelihood of \code{\link{brs}} assumes. The output can be passed to
+\code{\link{brs}} as it is.
 }
 \details{
-The model structure is controlled by \code{formula} in the same style as
-\code{\link{brs}}:
-\itemize{
-  \item one-part formula (\code{~ x1 + x2} or \code{y ~ x1 + x2}):
-    fixed dispersion using scalar \code{phi}.
-  \item two-part formula (\code{~ x1 + x2 | z1} or \code{y ~ x1 + x2 | z1}):
-    variable dispersion using coefficient vector \code{zeta}.
-}
+\code{formula} follows \code{\link{brs}}: a one-part formula
+(\code{~ x1 + x2}) uses the scalar \code{phi}, a two-part formula
+(\code{~ x1 + x2 | z1}) the coefficients \code{zeta}. A left-hand side is
+ignored. For each row, \eqn{Y \sim \mathrm{Beta}(a, b)} with the shapes of
+\code{\link{brs_repar}}, and the score is \eqn{s = \mathrm{round}(K Y)}
+under \code{"mid"} (cells centered on the score; exact only for
+\code{lim = 0.5}) or \eqn{s = \lfloor (K + 1) Y \rfloor} under
+\code{"right"}/\code{"left"} (\eqn{K + 1} equal cells). The cells and
+censoring types then come from \code{\link{brs_check}} with the same
+\code{interval}: 0 is left-censored, \eqn{K} right-censored, the rest
+interval-censored. Censoring is therefore non-informative: the cells are
+fixed and do not depend on \eqn{Y}.
 
-The \code{delta} argument can force a single censoring type
-(\code{0,1,2,3}) for all observations; otherwise, censoring is classified
-automatically from simulated scale values via \code{\link{brs_check}}.
+\code{delta} overrides the type for every row: \code{0} keeps the
+continuous \eqn{Y} as exact values; \code{3} keeps the scores away from
+the borders (\eqn{1 \le s \le K - 1}); \code{1} or \code{2} censors every
+row on one side at the cell of its own score. The last two make the
+threshold depend on \eqn{Y} (informative censoring): the likelihood has no
+finite maximum and \code{\link{brs}} returns diverging coefficients, with
+clamp warnings. \code{brs_sim()} warns in that case, and also whenever all
+simulated rows fall on the same border.
+
+\code{cutpoints = c(c_lo, c_hi)} coarsens with estimated boundary
+cutpoints (the model of \code{brs(..., cutpoints = "boundary")}): score 0
+below \eqn{c_{lo}}, score \eqn{K} at or above \eqn{c_{hi}}, the cells of
+\code{interval} in between. It needs \code{delta = NULL} and \code{lim =
+0.5}; the returned cells are those of the map, as \code{\link{brs}} expects
+for score data.
+
+A Monte Carlo study of the estimator is a loop of \code{brs_sim()} and
+\code{brs()} over a fixed design; a template is in
+\code{vignette("brs-advanced-workflows")}.
 }
 \examples{
-\donttest{
-dat <- data.frame(
-  x1 = rep(c(1, 2), 10),
-  x2 = rep(c(0, 0, 1, 1), 5)
-)
-# Fixed dispersion
-sim_fixed <- brs_sim(
-  formula = ~ x1 + x2, data = dat,
-  beta = c(0.2, -0.5, 0.3), phi = 1 / 5
-)
-# Variable dispersion
-sim_var <- brs_sim(
-  formula = ~ x1 | x2, data = dat,
-  beta = c(0.2, -0.5), zeta = c(0.5, -0.5)
-)
-}
+# One design, three parameterizations with their default links
+set.seed(42)
+d <- data.frame(x = rnorm(300))
+
+# repar = 2 (logit/logit): mean and dispersion on (0, 1)
+s2 <- brs_sim(~ x, data = d, beta = c(0.3, 0.6), phi = qlogis(0.2), ncuts = 10)
+f2 <- brs(y ~ x, data = s2)
+round(cbind(true = c(0.3, 0.6, qlogis(0.2)), est = coef(f2)), 2)
+
+# repar = 1 (logit/log): precision 20
+s1 <- brs_sim(~ x, data = d, beta = c(0.3, 0.6), phi = log(20), ncuts = 10,
+              repar = 1)
+f1 <- brs(y ~ x, data = s1, repar = 1)
+round(cbind(true = c(0.3, 0.6, log(20)), est = coef(f1)), 2)
+
+# repar = 0 (log/log): shapes p = 3 exp(0.3 x), q = 2
+s0 <- brs_sim(~ x, data = d, beta = c(log(3), 0.3), phi = log(2), ncuts = 10,
+              repar = 0)
+f0 <- brs(y ~ x, data = s0, repar = 0)
+round(cbind(true = c(log(3), 0.3, log(2)), est = coef(f0)), 2)
+
+# The output is ready for brs(): endpoints, delta and attributes
+head(s2)
+attributes(s2)[c("ncuts", "lim", "interval")]
+
+# Right-direction cells: scores drawn as floor(11 * Y)
+sr <- brs_sim(~ x, data = d, beta = c(0.3, 0.6), phi = qlogis(0.2),
+              ncuts = 10, interval = "right")
+table(sr$delta)
+
+# Heaping at the borders: score 0 covers (0, 0.11), score 10 covers (0.9, 1)
+sb <- brs_sim(~ x, data = d, beta = c(0.3, 0.6), phi = qlogis(0.2),
+              ncuts = 10, cutpoints = c(0.11, 0.9))
+table(sb$y)
+
+# Forcing delta = 1 on every row is informative censoring: a warning
+sl <- brs_sim(~ x, data = d, beta = c(0.3, 0.6), phi = qlogis(0.2),
+              ncuts = 10, delta = 1)
+table(sl$delta)
 
 }
 \references{
 Lopes, J. E. (2023). \emph{Modelos de regressao beta para dados de escala}.
 Master's dissertation, Universidade Federal do Parana, Curitiba.
-URI: https://hdl.handle.net/1884/86624.
+URI: https://acervodigital.ufpr.br/xmlui/handle/1884/86624.
 
 Hawker, G. A., Mian, S., Kendzerska, T., and French, M. (2011).
 Measures of adult pain: Visual Analog Scale for Pain (VAS Pain),
@@ -107,4 +161,8 @@ Visual Analogue Scales for assessment of pain intensity in adults:
 a systematic literature review.
 Journal of Pain and Symptom Management, 41(6), 1073-1093.
 \doi{10.1016/j.jpainsymman.2010.08.016}
+}
+\seealso{
+\code{\link{brs}}, \code{\link{brs_check}},
+  \code{\link{brs_repar}}, \code{\link{brs_bootstrap}}
 }

@@ -9,203 +9,153 @@
 #' Pre-process analyst data for beta interval regression
 #'
 #' @description
-#' Validates and transforms raw data into the format required by
-#' \code{\link{brs}}.
-#' The analyst can supply data in several ways:
-#'
+#' Turns analyst data into the cells \eqn{[l_i, u_i]} and censoring types
+#' \eqn{\delta_i} used by \code{\link{brs}} and \code{\link{brsmm}}. Scores
+#' run over \eqn{0, 1, \ldots, K} with \eqn{K =} \code{ncuts} the maximum;
+#' shift a scale that starts at 1 (a Likert item 1--5 becomes 0--4,
+#' \code{ncuts = 4}). Four input modes are recognized per row:
 #' \enumerate{
-#'   \item \strong{Minimal (Mode 1)}: only the score \code{y}.
-#'     Censoring is inferred automatically:
-#'     \eqn{y = 0 \to \delta = 1}, \eqn{y = K \to \delta = 2},
-#'     \eqn{0 < y < K \to \delta = 3},
-#'     \eqn{y \in (0, 1) \to \delta = 0}.
-#'   \item \strong{Classic (Mode 2)}: \code{y} + explicit
-#'     \code{delta}. The analyst declares the censoring type;
-#'     interval endpoints are computed using the actual \code{y}
-#'     value.
-#'   \item \strong{Interval (Mode 3)}: \code{left} and/or
-#'     \code{right} columns (on the original scale). Censoring is
-#'     inferred from the NA pattern.
-#'   \item \strong{Full (Mode 4)}: \code{y}, \code{left}, and
-#'     \code{right} together. The analyst's own endpoints are
-#'     rescaled directly to \eqn{(0, 1)}.
+#'   \item \strong{Score only} (\code{y}): the cell of the score and
+#'     \eqn{\delta} from the score, exactly as \code{\link{brs_check}}
+#'     (0 \eqn{\to} 1, \eqn{K} \eqn{\to} 2, otherwise 3; a value in
+#'     \eqn{(0, 1)} \eqn{\to} 0, per observation).
+#'   \item \strong{Score and \code{delta}}: the analyst's censoring type,
+#'     with the cell of the score.
+#'   \item \strong{Bounds only} (\code{left} and/or \code{right}, \code{y}
+#'     missing): an interval, or a one-sided censoring when one bound is
+#'     \code{NA}.
+#'   \item \strong{Score and both bounds}: the analyst's interval.
 #' }
-#'
-#' All covariate columns are preserved unchanged in the output.
+#' Covariate columns are kept unchanged.
 #'
 #' @details
-#' \strong{Priority rule}: if \code{delta} is provided (non-\code{NA}),
-#' it takes precedence over all automatic classification rules.
-#' When \code{delta} is \code{NA}, the function infers the censoring type
-#' from the pattern of \code{left}, \code{right}, and \code{y}:
-#'
-#' \tabular{llllll}{
-#'   \code{left} \tab \code{right} \tab \code{y} \tab \code{delta}
-#'   \tab Interpretation \tab Inferred \eqn{\delta} \cr
-#'   \code{NA}   \tab  5  \tab \code{NA} \tab \code{NA}
-#'   \tab Left-censored (below 5) \tab 1 \cr
-#'   20          \tab \code{NA} \tab \code{NA} \tab \code{NA}
-#'   \tab Right-censored (above 20) \tab 2 \cr
-#'   30          \tab 45  \tab \code{NA} \tab \code{NA}
-#'   \tab Interval-censored [30, 45] \tab 3 \cr
-#'   \code{NA}   \tab \code{NA} \tab 50 \tab \code{NA}
-#'   \tab Exact observation \tab 0 \cr
-#'   \code{NA}   \tab \code{NA} \tab 50 \tab 3
-#'   \tab Analyst says interval \tab 3 \cr
-#'   \code{NA}   \tab \code{NA} \tab 0  \tab 1
-#'   \tab Analyst says left-censored \tab 1 \cr
-#'   \code{NA}   \tab \code{NA} \tab 99 \tab 2
-#'   \tab Analyst says right-censored \tab 2 \cr
+#' A non-missing \code{delta} always wins. Otherwise the type comes from
+#' the pattern of \code{left}, \code{right} and \code{y} (here
+#' \eqn{K = 10}, \code{interval = "mid"}):
+#' \tabular{lllll}{
+#'   \code{left} \tab \code{right} \tab \code{y} \tab cell on \eqn{(0, 1)}
+#'     \tab \eqn{\delta} \cr
+#'   \code{NA} \tab 3 \tab \code{NA} \tab \eqn{[\epsilon, 0.3]} (below 3) \tab 1 \cr
+#'   7 \tab \code{NA} \tab \code{NA} \tab \eqn{[0.7, 1 - \epsilon]} (above 7)
+#'     \tab 2 \cr
+#'   2 \tab 5 \tab \code{NA} \tab \eqn{[0.2, 0.5]} \tab 3 \cr
+#'   4 \tab 6 \tab 5 \tab \eqn{[0.4, 0.6]} (analyst interval) \tab 3 \cr
+#'   -0.5 \tab 4 \tab \code{NA} \tab \eqn{[\epsilon, 0.4]} (reaches 0) \tab 1 \cr
+#'   3 \tab 10.5 \tab \code{NA} \tab \eqn{[0.3, 1 - \epsilon]} (reaches 1)
+#'     \tab 2 \cr
+#'   (no columns) \tab \tab 5 \tab \eqn{[0.45, 0.55]} (Mode 1) \tab 3 \cr
+#'   \code{NA} \tab \code{NA} \tab 5 \tab 0.5 (exact reading) \tab 0 \cr
+#'   \code{NA} \tab \code{NA} \tab 0 \tab \eqn{[\epsilon, 0.05]} \tab 1 \cr
+#'   \code{NA} \tab \code{NA} \tab 10 \tab \eqn{[0.95, 1 - \epsilon]} \tab 2
 #' }
+#' When the data have \code{left}/\code{right} columns, a row that gives
+#' only an interior score (both bounds \code{NA}) is an exact value at the
+#' cell center, with a density contribution; without those columns the same
+#' score is interval-censored (Mode 1). An analyst interval that reaches 0
+#' (or 1) on the unit scale is left- (or right-) censored; one that reaches
+#' both borders covers the whole scale, stays \eqn{\delta = 3} and gives a
+#' warning, since such a row carries no information about the parameters.
+#' A row with neither a score nor a bound is an error (a \code{delta} alone
+#' defines no interval).
 #'
-#' When \code{y}, \code{left}, and \code{right} are all present for the
-#' same observation, the analyst's \code{left}/\code{right} values are
-#' used directly (rescaled by \eqn{K =} \code{ncuts}) and \code{delta}
-#' is set to 3 (interval-censored) unless the analyst supplied
-#' \code{delta} explicitly.
+#' Score-based rows (Modes 1 and 2) use the cells of \code{interval}, as in
+#' \code{\link{brs_check}}: \eqn{[s - \mathrm{lim}, s + \mathrm{lim}]/K} for
+#' \code{"mid"}, \eqn{[s, s + 1]/(K + 1)} for \code{"right"}/\code{"left"};
+#' a forced \eqn{\delta = 1} keeps \eqn{u_s} and a forced \eqn{\delta = 2}
+#' keeps \eqn{l_s}. Analyst bounds \eqn{L} (Modes 3 and 4) are values of the
+#' latent score of the chosen direction (the scale of
+#' \code{predict(type = "score")}) and map to \eqn{L/K} (\code{"mid"}),
+#' \eqn{L/(K + 1)} (\code{"right"}) or \eqn{(L + 1)/(K + 1)} (\code{"left"}),
+#' so that the dissertation's intervals \eqn{[s - 0.5, s + 0.5]},
+#' \eqn{[s, s + 1]} and \eqn{[s - 1, s]} all give the cell of score \eqn{s}.
+#' They must lie in the latent range of the direction:
+#' \eqn{[-0.5, K + 0.5]} (\code{"mid"}), \eqn{[0, K + 1]} (\code{"right"})
+#' or \eqn{[-1, K]} (\code{"left"}); a bound outside it is an error. Rows
+#' with no score get \code{y} = the latent score of their cell center, so
+#' that \code{model.frame()} keeps them.
 #'
-#' \strong{Endpoint formulas for Mode 2 (y + explicit delta)}:
+#' Endpoints are clamped to \eqn{[\epsilon, 1 - \epsilon]},
+#' \eqn{\epsilon = 10^{-5}} (why this replaces the edge-effect transformation
+#' of Lopes, 2023: section 'Scale change and borders' of
+#' \code{\link{brs_check}}). A \eqn{\delta = 3} row with \code{left >= right}
+#' is an error (zero probability; use \eqn{\delta = 0}), and so is a cell the
+#' clamp squeezes to zero width (the message tells whether \code{ncuts} is
+#' too large for the cells or the analyst interval lies inside the clamp).
+#' As in \code{\link{brs_check}}, values in \eqn{(0, 1)} mixed with values
+#' \eqn{\ge 1} give one warning. Unusual combinations, e.g. \eqn{\delta = 1}
+#' with \eqn{y \neq 0}, give a warning but are kept.
 #'
-#' When the analyst supplies \code{delta} explicitly, the endpoint
-#' computation uses the actual \code{y} value to produce
-#' observation-specific bounds.  This is the same logic used by
-#' \code{\link{brs_check}} with a user-supplied \code{delta}
-#' vector:
+#' @param data Data frame with the response columns and covariates.
+#' @param y Character: name of the score column (default \code{"y"}).
+#' @param delta Character: name of the censoring-type column (default
+#'   \code{"delta"}); values in \code{\{0, 1, 2, 3\}} or \code{NA}.
+#' @param left,right Character: names of the lower and upper bound columns
+#'   (defaults \code{"left"}, \code{"right"}), on the latent score scale.
+#' @param ncuts Integer \eqn{K}: the maximum score (default 100); the scale is
+#'   \eqn{0, 1, \ldots, K} (\eqn{K + 1} categories). Must be at least the
+#'   largest \code{y}; bounds may reach the latent range given in Details.
+#' @param lim Numeric in \eqn{(0, 0.5]}: half-width of the score cell under
+#'   \code{interval = "mid"} (default 0.5); see \code{\link{brs_check}}.
+#' @param interval Direction of the uncertainty interval, \code{"mid"}
+#'   (default), \code{"right"} or \code{"left"}; see \code{\link{brs_check}}.
 #'
-#' \tabular{llll}{
-#'   \eqn{\delta} \tab Condition \tab \eqn{l_i} (left)
-#'     \tab \eqn{u_i} (right) \cr
-#'   0 \tab (any) \tab \eqn{y / K} \tab \eqn{y / K} \cr
-#'   1 \tab \eqn{y = 0} \tab \eqn{\epsilon}
-#'     \tab \eqn{\mathrm{lim} / K} \cr
-#'   1 \tab \eqn{y \neq 0} \tab \eqn{\epsilon}
-#'     \tab \eqn{(y + \mathrm{lim}) / K} \cr
-#'   2 \tab \eqn{y = K} \tab \eqn{(K - \mathrm{lim}) / K}
-#'     \tab \eqn{1 - \epsilon} \cr
-#'   2 \tab \eqn{y \neq K} \tab \eqn{(y - \mathrm{lim}) / K}
-#'     \tab \eqn{1 - \epsilon} \cr
-#'   3 \tab type \code{"m"} \tab \eqn{(y - \mathrm{lim}) / K}
-#'     \tab \eqn{(y + \mathrm{lim}) / K} \cr
-#' }
+#' @return A data frame with columns \code{left}, \code{right} (cell on
+#'   \eqn{(0, 1)}), \code{yt} (cell center), \code{y} (score, or the filled
+#'   latent score for rows without one) and \code{delta}, followed by the
+#'   covariates. Attributes \code{"is_prepared"} (\code{TRUE}),
+#'   \code{"ncuts"}, \code{"lim"} and \code{"interval"} are reused by
+#'   \code{\link{brs}} and \code{\link{brsmm}}; an explicit different value
+#'   there is ignored with a warning.
 #'
-#' \strong{Consistency warnings}: when the analyst supplies \code{delta}
-#' values that are unusual for the given \code{y} (e.g.,
-#' \eqn{\delta = 1} but \eqn{y \neq 0}), the function emits a warning
-#' but proceeds.  This is by design for Monte Carlo workflows where
-#' forced delta on non-boundary observations is intentional.
-#'
-#' All endpoints are clamped to \eqn{[\epsilon, 1 - \epsilon]} with
-#' \eqn{\epsilon = 10^{-5}}.
-#'
-#' @param data   Data frame containing the response variable and
-#'   covariates.
-#' @param y      Character: name of the score column (default \code{"y"}).
-#' @param delta  Character: name of the censoring indicator column
-#'   (default \code{"delta"}). Values must be in \code{{0, 1, 2, 3}}.
-#' @param left   Character: name of the left-endpoint column
-#'   (default \code{"left"}).
-#' @param right  Character: name of the right-endpoint column
-#'   (default \code{"right"}).
-#' @param ncuts  Integer: number of scale categories (default 100).
-#' @param lim    Numeric: half-width of the uncertainty region
-#'   (default 0.5). Used only when constructing intervals from \code{y}
-#'   alone.
-#'
-#' @return A \code{data.frame} with the following columns appended or
-#'   replaced:
-#'   \describe{
-#'     \item{\code{left}}{Lower endpoint on \eqn{(0, 1)}.}
-#'     \item{\code{right}}{Upper endpoint on \eqn{(0, 1)}.}
-#'     \item{\code{yt}}{Midpoint approximation on \eqn{(0, 1)}.}
-#'     \item{\code{y}}{Original scale value (preserved for reference).}
-#'     \item{\code{delta}}{Censoring indicator: 0 = exact, 1 = left,
-#'       2 = right, 3 = interval.}
-#'   }
-#'   Covariate columns are preserved.
-#'   The output carries attributes \code{"is_prepared"} (\code{TRUE}),
-#'   \code{"ncuts"} and \code{"lim"} so that
-#'   \code{\link{brs}} can detect prepared data and skip the
-#'   internal \code{\link{brs_check}} call.
-#'
-#' @seealso \code{\link{brs_check}} for the automatic
-#'   classification of raw scale scores;
-#'   \code{\link{brs}} for fitting the model.
+#' @seealso \code{\link{brs_check}} for the cells and the automatic
+#'   classification; \code{\link{brs}} for fitting the model.
 #'
 #' @references
 #' Lopes, J. E. (2023). \emph{Modelos de regressao beta para dados de escala}.
 #' Master's dissertation, Universidade Federal do Parana, Curitiba.
-#' URI: https://hdl.handle.net/1884/86624.
-#'
-#' Hawker, G. A., Mian, S., Kendzerska, T., and French, M. (2011).
-#' Measures of adult pain: Visual Analog Scale for Pain (VAS Pain),
-#' Numeric Rating Scale for Pain (NRS Pain), McGill Pain Questionnaire (MPQ),
-#' Short-Form McGill Pain Questionnaire (SF-MPQ), Chronic Pain Grade Scale
-#' (CPGS), Short Form-36 Bodily Pain Scale (SF-36 BPS), and Measure of
-#' Intermittent and Constant Osteoarthritis Pain (ICOAP).
-#' Arthritis Care and Research, 63(S11), S240-S252.
-#' \doi{10.1002/acr.20543}
-#'
-#' Hjermstad, M. J., Fayers, P. M., Haugen, D. F., et al. (2011).
-#' Studies comparing Numerical Rating Scales, Verbal Rating Scales, and
-#' Visual Analogue Scales for assessment of pain intensity in adults:
-#' a systematic literature review.
-#' Journal of Pain and Symptom Management, 41(6), 1073-1093.
-#' \doi{10.1016/j.jpainsymman.2010.08.016}
+#' URI: https://acervodigital.ufpr.br/xmlui/handle/1884/86624.
 #'
 #' @examples
-#' # --- Mode 1: y only (automatic classification, like brs_check) ---
-#' d1 <- data.frame(y = c(0, 3, 5, 7, 10), x1 = rnorm(5))
+#' # Mode 1: score only; delta from the score (0 -> 1, K -> 2, else 3)
+#' d1 <- data.frame(y = c(0, 3, 10), x = c(1.2, 0.4, -0.3))
 #' brs_prep(d1, ncuts = 10)
 #'
-#' # --- Mode 2: y + explicit delta ---
-#' d2 <- data.frame(
-#'   y = d1$y,
-#'   delta = c(0, 3, 3, 3, 0), # Force interval-censoring for 3,5,7
-#'   x1 = d1$x1
-#' )
-#' brs_prep(d2, ncuts = 100)
+#' # Mode 2: score + analyst delta (the same score read as exact and as a cell)
+#' d2 <- data.frame(y = c(4, 4), delta = c(0, 3))
+#' brs_prep(d2, ncuts = 10)
 #'
-#' # --- Mode 3: left/right with NA patterns ---
-#' d3 <- data.frame(
-#'   left = c(NA, 20, 30, NA),
-#'   right = c(5, NA, 45, NA),
-#'   y = c(NA, NA, NA, 50),
-#'   x1 = d1$x1[1:4]
-#' )
-#' brs_prep(d3, ncuts = 100)
+#' # Mode 3: only left and/or right bounds (NA pattern gives delta)
+#' d3 <- data.frame(left = c(NA, 7, 2), right = c(3, NA, 5))
+#' brs_prep(d3, ncuts = 10)
 #'
-#' # --- Mode 4: y + left + right (analyst-supplied intervals) ---
-#' d4 <- data.frame(
-#'   y = c(50, 75),
-#'   left = c(48, 73),
-#'   right = c(52, 77),
-#'   x1 = rnorm(2)
-#' )
-#' brs_prep(d4, ncuts = 100)
+#' # Mode 4: score with analyst bounds (used as given, divided by K)
+#' d4 <- data.frame(y = 5, left = 4, right = 6)
+#' brs_prep(d4, ncuts = 10)
 #'
-#' # --- Fitting after prep ---
-#' \donttest{
-#' dat5 <- data.frame(
-#'   y = c(
-#'     0, 5, 20, 50, 75, 90, 100, 30, 60, 45,
-#'     10, 40, 55, 70, 85, 25, 35, 65, 80, 15
-#'   ),
-#'   x1 = rep(c(1, 2), 10)
-#' )
-#' prep5 <- brs_prep(dat5, ncuts = 100)
-#' fit5 <- brs(y ~ x1, data = prep5)
-#' summary(fit5)
-#' }
+#' # An analyst interval reaching a border is one-sided censoring
+#' brs_prep(data.frame(left = c(-0.5, 3), right = c(4, 10.5)), ncuts = 10)
 #'
+#' # A Likert item 1-5: shift it to 0-4, so that ncuts = 4 is the maximum
+#' lk <- data.frame(item = c(1, 2, 5, 3, 4), x = c(0.1, 0.5, 0.9, 0.3, 0.7))
+#' brs_prep(data.frame(y = lk$item - 1, x = lk$x), ncuts = 4)
+#'
+#' # Right-direction cells [s, s + 1] / 11; the choice is stored as attributes
+#' p <- brs_prep(d1, ncuts = 10, interval = "right")
+#' p[, c("left", "right", "delta")]
+#' attributes(p)[c("ncuts", "lim", "interval")]
 #' @rdname brs_prep
 #' @export
 brs_prep <- function(data, y = "y", delta = "delta",
                      left = "left", right = "right",
-                     ncuts = 100L, lim = 0.5) {
+                     ncuts = 100L, lim = 0.5,
+                     interval = c("mid", "right", "left")) {
   # -- Input validation -------------------------------------------------------
   if (!is.data.frame(data)) {
     stop("'data' must be a data.frame.", call. = FALSE)
   }
+  # Direction of the cells and lim rules (stored as attributes for brs())
+  interval <- match.arg(interval)
+  .brs_lim_check(lim, interval, warn = TRUE)
 
   ncuts <- as.integer(ncuts)
   eps <- 1e-5
@@ -232,6 +182,11 @@ brs_prep <- function(data, y = "y", delta = "delta",
   v_delta <- if (has_delta) data[[delta]] else rep(NA_integer_, n)
   v_left <- if (has_left) data[[left]] else rep(NA_real_, n)
   v_right <- if (has_right) data[[right]] else rep(NA_real_, n)
+  # A column of NA only (logical in R, e.g. `right = NA`) is a numeric NA column
+  all_na_num <- function(v) if (is.logical(v) && all(is.na(v))) as.numeric(v) else v
+  v_y <- all_na_num(v_y)
+  v_left <- all_na_num(v_left)
+  v_right <- all_na_num(v_right)
 
   # Validate types
 
@@ -268,62 +223,81 @@ brs_prep <- function(data, y = "y", delta = "delta",
     )
   }
 
-  # ncuts must be >= max value
-  all_vals <- c(v_y, v_left, v_right)
-  all_vals <- all_vals[!is.na(all_vals)]
-  if (length(all_vals) > 0) {
-    max_val <- max(all_vals)
-    if (K < max_val) {
+  # Scores live on 0..K (analyst bounds are checked on the latent scale below)
+  y_obs <- v_y[!is.na(v_y)]
+  if (length(y_obs) > 0 && K < max(y_obs)) {
+    stop(
+      "'ncuts' (", K, ") must be >= the maximum observed value (",
+      max(y_obs), "). Increase 'ncuts'.",
+      call. = FALSE
+    )
+  }
+  # Analyst bounds must lie on the latent scale of the direction, checked
+  # before any cell is built (a bound outside it has no cell)
+  rng <- .brs_latent_range(K, interval)
+  for (col in c(left, right)) {
+    v <- if (identical(col, left)) v_left else v_right
+    out <- which(!is.na(v) & (v < rng[1] | v > rng[2]))
+    if (length(out) > 0L) {
       stop(
-        "'ncuts' (", K, ") must be >= the maximum observed value (",
-        max_val, "). Increase 'ncuts'.",
+        "Column '", col, "': observation(s) ", paste(out, collapse = ", "),
+        " outside the latent scale [", rng[1], ", ", rng[2],
+        "] for interval = '", interval, "'.",
         call. = FALSE
       )
     }
   }
 
-  # -- Per-observation processing ---------------------------------------------
-  # PERF-M02: vectorize the all-NA guard first; then use vapply for the complex
-  # per-row NA-pattern logic (.infer_delta / .compute_endpoints) which cannot be
-  # trivially vectorized without replicating all branch conditions.
-
-  all_na_rows <- is.na(v_y) & is.na(v_delta) & is.na(v_left) & is.na(v_right)
+  # -- Per-observation processing (vectorized) ---------------------------------
+  # A row needs a score or a bound; a delta alone defines no interval
+  all_na_rows <- is.na(v_y) & is.na(v_left) & is.na(v_right)
   if (any(all_na_rows)) {
     bad <- which(all_na_rows)
     stop("Observation(s) ", paste(bad, collapse = ", "),
-         ": all relevant columns are NA.", call. = FALSE)
+         ": all relevant columns are NA (y, left and right; a delta alone ",
+         "defines no interval).", call. = FALSE)
   }
 
-  has_lr_cols <- has_left || has_right
+  # Same per-observation rule as brs_check(): warn once on mixed (0, 1)/scores
+  .brs_warn_mixed_unit(v_y)
+  # Censoring type: the analyst's delta when given, else inferred per row
+  auto <- is.na(v_delta)
+  out_delta <- .infer_delta(v_y, v_left, v_right, K, has_lr_cols = has_left || has_right)
+  out_delta[!auto] <- as.integer(v_delta[!auto])
 
-  # Determine delta for each row
-  out_delta <- vapply(seq_len(n), function(i) {
-    di <- v_delta[i]
-    if (!is.na(di) && di %in% 0:3) {
-      as.integer(di)
-    } else {
-      .infer_delta(v_y[i], v_left[i], v_right[i], K, has_lr_cols = has_lr_cols)
-    }
-  }, integer(1L))
+  # An analyst interval reaching a border of (0, 1) is one-sided censoring,
+  # decided before the clamp; reaching both borders (probability ~1, no
+  # information) keeps delta = 3
+  both <- !is.na(v_left) & !is.na(v_right)
+  open_lo <- both & auto & .brs_unit_from_latent(v_left, K, interval) <= 0
+  open_hi <- both & auto & .brs_unit_from_latent(v_right, K, interval) >= 1
+  out_delta[open_lo & !open_hi] <- 1L
+  out_delta[open_hi & !open_lo] <- 2L
+  # Bounds reaching both borders: P ~ 1 whatever the parameters (no information)
+  whole <- both & .brs_unit_from_latent(v_left, K, interval) <= 0 &
+    .brs_unit_from_latent(v_right, K, interval) >= 1
+  if (any(whole)) {
+    warning("Observation(s) ", paste(which(whole), collapse = ", "),
+            ": the interval covers the whole scale (both bounds at the borders), ",
+            "so the row carries no information about the parameters; consider ",
+            "removing it.", call. = FALSE)
+  }
 
-  # Compute endpoints using the determined delta
-  ep_mat <- vapply(seq_len(n), function(i) {
-    ep <- .compute_endpoints(
-      yi = v_y[i], d = out_delta[i], li = v_left[i], ri = v_right[i],
-      K = K, lim = lim, eps = eps
-    )
-    c(ep$left, ep$right, ep$yt)
-  }, numeric(3L))
-
-  out_left  <- ep_mat[1L, ]
-  out_right <- ep_mat[2L, ]
-  out_yt    <- ep_mat[3L, ]
-  out_y <- ifelse(!is.na(v_y), v_y, NA_real_)
+  ep <- .compute_endpoints(v_y, out_delta, v_left, v_right, K, lim, eps, interval)
+  # Mode 3 rows have no observed score, but `y` is the formula response and
+  # model.frame() would drop NA rows, silently removing the censored
+  # observations from the fit. Fill with the latent score of the interval
+  # midpoint; the likelihood only uses left/right/delta.
+  out_y <- ifelse(!is.na(v_y), v_y, .brs_latent_score(ep$yt, K, interval))
 
   # Clamp to [eps, 1-eps]
-  out_left <- pmin(pmax(out_left, eps), 1 - eps)
-  out_right <- pmin(pmax(out_right, eps), 1 - eps)
-  out_yt <- pmin(pmax(out_yt, eps), 1 - eps)
+  out_left <- pmin(pmax(ep$left, eps), 1 - eps)
+  out_right <- pmin(pmax(ep$right, eps), 1 - eps)
+  out_yt <- pmin(pmax(ep$yt, eps), 1 - eps)
+
+  # Zero-width delta = 3 intervals: squeezed by the clamp, or empty (left == right)
+  .brs_stop_zero_width(out_delta == 3L & out_left >= out_right,
+                       ep$right - ep$left, ep$score_based)
 
   # -- Build output data.frame ------------------------------------------------
   # Identify covariate columns (everything except the input y/delta/left/right)
@@ -343,18 +317,19 @@ brs_prep <- function(data, y = "y", delta = "delta",
     result <- cbind(result, data[, covar_names, drop = FALSE])
   }
 
-  # Reset rownames to sequential 1:n (critical for .extract_response()
-
-  # which indexes by as.integer(rownames(model.frame)))
+  # Fresh sequential rownames; downstream code maps model.frame rows back by
+  # name, so any later subsetting/reordering of the result stays aligned.
   rownames(result) <- NULL
 
   # Set attributes for downstream functions
   attr(result, "is_prepared") <- TRUE
   attr(result, "ncuts") <- ncuts
   attr(result, "lim") <- lim
+  attr(result, "interval") <- interval
 
   # Emit consistency warnings once on the final output.
-  .warn_consistency(result$delta, result$y, ncuts)
+  # Check against the scores the analyst actually supplied (Mode 3 fills).
+  .warn_consistency(result$delta, v_y, ncuts)
 
   # Informative message
   tab <- table(factor(out_delta,
@@ -370,209 +345,81 @@ brs_prep <- function(data, y = "y", delta = "delta",
 
 # -- Internal helpers -------------------------------------------------------- #
 
-#' Infer Censoring Type from NA Pattern
+#' Infer censoring types from the NA pattern (vectorized)
 #'
-#' Called by \code{brs_prep()} when the analyst does not provide an
-#' explicit \code{delta} value (or \code{delta} is \code{NA}) for a
-#' given observation.  The inference priority is:
-#'
-#' \enumerate{
-#'   \item Both \code{left} and \code{right} given (no \code{y})
-#'     \eqn{\to \delta = 3} (interval-censored).
-#'   \item Only \code{right} given
-#'     \eqn{\to \delta = 1} (left-censored: value below right).
-#'   \item Only \code{left} given
-#'     \eqn{\to \delta = 2} (right-censored: value above left).
-#'   \item \code{y} + both \code{left} + \code{right}
-#'     \eqn{\to \delta = 3} (analyst-supplied interval).
-#'   \item \code{y} present, left/right columns exist but both
-#'     \code{NA} \eqn{\to \delta = 0} (exact observation).
-#'   \item \code{y} only: boundary rules
-#'     (\eqn{y = 0 \to 1}, \eqn{y = K \to 2},
-#'      \eqn{y \in (0,1) \to 0}, else \eqn{\to 3}).
-#' }
-#'
-#' @param yi Numeric scalar: the score value (or NA).
-#' @param li Numeric scalar: the left endpoint (or NA).
-#' @param ri Numeric scalar: the right endpoint (or NA).
-#' @param K Integer: number of scale categories (ncuts).
-#' @param has_lr_cols Logical: whether left/right columns exist in the
-#'   original data.frame. When TRUE and both li/ri are NA but yi has a
-#'   value, the observation is treated as exact (delta = 0) because the
-#'   analyst explicitly chose not to provide censoring intervals.
+#' Used by \code{brs_prep()} for rows without an analyst \code{delta}:
+#' both bounds \eqn{\to 3}; only \code{right} (no \code{y}) \eqn{\to 1};
+#' only \code{left} (no \code{y}) \eqn{\to 2}; a score \eqn{\to} the rule of
+#' \code{\link{brs_check}} (0 \eqn{\to} 1, \eqn{K \to} 2, \eqn{(0, 1) \to}
+#' 0, else 3), except an interior score in data that have bound columns but
+#' none for this row, which is exact (0).
+#' @param v_y,v_left,v_right Numeric vectors (possibly \code{NA}).
+#' @param K Integer: the maximum score (\code{ncuts}).
+#' @param has_lr_cols Logical: whether left/right columns exist in the data.
+#' @return Integer vector of censoring types.
 #' @noRd
-.infer_delta <- function(yi, li, ri, K, has_lr_cols = FALSE) {
-  has_y <- !is.na(yi)
-  has_l <- !is.na(li)
-  has_r <- !is.na(ri)
-
-  if (has_l && has_r && !has_y) {
-    # Both left and right given -> interval-censored
-    return(3L)
-  }
-
-  if (!has_l && has_r && !has_y) {
-    # Only right given -> left-censored ("value is below right")
-    return(1L)
-  }
-  if (has_l && !has_r && !has_y) {
-    # Only left given -> right-censored ("value is above left")
-    return(2L)
-  }
-  if (has_y && has_l && has_r) {
-    # Analyst gave y AND left AND right -> interval (use analyst endpoints)
-    return(3L)
-  }
-  if (has_y && has_lr_cols && !has_l && !has_r) {
-    # Analyst provided left/right columns but left both NA for this row.
-    # If y is strictly inside (0, K), treat as exact.
-    # If y is 0 or K, it must be censored (boundary rule overrides "exact").
-    if (yi > 0 && yi < K) {
-      return(0L)
-    }
-    # If y is boundary, fall through to the y-only logic below (lines 417+)
-    # which correctly handles 0 -> 1 and K -> 2.
-  }
-  if (has_y) {
-    # y only (no left/right columns in data) -> classify like brs_check:
-    #   y == 0 -> left-censored
-    #   y == K -> right-censored
-    #   0 < y < K -> interval-censored
-    #   already on (0,1) -> exact
-    if (yi > 0 && yi < 1) {
-      return(0L)
-    }
-    if (yi == 0) {
-      return(1L)
-    }
-    if (yi == K) {
-      return(2L)
-    }
-    return(3L)
-  }
-
-  stop(
-    "Cannot infer censoring type: invalid combination of y, left, right.",
-    call. = FALSE
-  )
+.infer_delta <- function(v_y, v_left, v_right, K, has_lr_cols = FALSE) {
+  has_y <- !is.na(v_y)
+  has_l <- !is.na(v_left)
+  has_r <- !is.na(v_right)
+  d <- rep(NA_integer_, length(v_y))
+  # Scores: the brs_check() rule
+  ys <- v_y[has_y]
+  d[has_y] <- ifelse(ys > 0 & ys < 1, 0L, ifelse(ys == 0, 1L, ifelse(ys == K, 2L, 3L)))
+  # Interior score with empty bound columns: the analyst gave an exact value
+  d[has_y & has_lr_cols & !has_l & !has_r & v_y > 0 & v_y < K] <- 0L
+  # Analyst bounds: both -> interval, only right -> below it, only left -> above it
+  d[has_l & has_r] <- 3L
+  d[!has_y & has_r & !has_l] <- 1L
+  d[!has_y & has_l & !has_r] <- 2L
+  d
 }
 
 
-#' Compute Endpoints from Explicit Delta
+#' Endpoints of every row (vectorized)
 #'
-#' Called by \code{brs_prep()} inside the per-observation loop.
-#' Implements four endpoint-computation modes (see brs_prep docs):
-#'
-#' \strong{Mode 4} (analyst supplied left + right):
-#'   Rescale directly: \eqn{l = l_i / K}, \eqn{u = r_i / K}.
-#'
-#' \strong{Mode 3} (NA-pattern inference):
-#'   Left-censored (only right given): \eqn{l = \epsilon},
-#'     \eqn{u = r_i / K}.
-#'   Right-censored (only left given): \eqn{l = l_i / K},
-#'     \eqn{u = 1 - \epsilon}.
-#'
-#' \strong{Modes 1 & 2} (y-based, possibly with explicit delta):
-#'   Endpoint formulas depend on the delta value and whether y is
-#'   at a boundary.  The key distinction:
-#'   \itemize{
-#'     \item \eqn{\delta = 1, y = 0}: \eqn{u = h / K} (boundary).
-#'     \item \eqn{\delta = 1, y \neq 0}: \eqn{u = (y + h) / K}
-#'       (forced, observation-specific).
-#'     \item \eqn{\delta = 2, y = K}: \eqn{l = (K - h) / K}
-#'       (boundary).
-#'     \item \eqn{\delta = 2, y \neq K}: \eqn{l = (y - h) / K}
-#'       (forced, observation-specific).
-#'   }
-#'   See \code{\link{brs_check}} for the full formula table.
-#'
-#' @param yi Numeric scalar: the score value (or NA).
-#' @param d  Integer scalar: the censoring type (0, 1, 2, or 3).
-#' @param li Numeric scalar: analyst-supplied left endpoint (or NA).
-#' @param ri Numeric scalar: analyst-supplied right endpoint (or NA).
-#' @param K  Integer: number of scale categories (ncuts).
+#' Analyst bounds (Modes 3/4) are latent scores of \code{interval} and go
+#' through \code{.brs_unit_from_latent()}; score rows (Modes 1/2, including
+#' a score with a single bound, which is ignored) use the cell of the score
+#' from \code{.brs_cell()}, exactly as \code{\link{brs_check}}.
+#' @param v_y,v_left,v_right Numeric vectors (possibly \code{NA}).
+#' @param d Integer vector of censoring types.
+#' @param K Integer: the maximum score (\code{ncuts}).
 #' @param lim Numeric: half-width of the uncertainty region.
 #' @param eps Numeric: small constant to avoid boundary (1e-5).
-#' @return A list with elements \code{left}, \code{right}, \code{yt}.
+#' @param interval Interval direction.
+#' @return \code{list(left, right, yt, score_based)}, unclamped.
 #' @noRd
-.compute_endpoints <- function(yi, d, li, ri, K, lim, eps) {
-  has_y <- !is.na(yi)
-  has_l <- !is.na(li)
-  has_r <- !is.na(ri)
+.compute_endpoints <- function(v_y, d, v_left, v_right, K, lim, eps, interval = "mid") {
+  has_y <- !is.na(v_y)
+  has_l <- !is.na(v_left)
+  has_r <- !is.na(v_right)
+  both <- has_l & has_r
+  only_r <- !has_y & has_r & !has_l
+  only_l <- !has_y & has_l & !has_r
+  score <- !both & !only_r & !only_l
+  l_u <- .brs_unit_from_latent(v_left, K, interval)
+  u_u <- .brs_unit_from_latent(v_right, K, interval)
+  cell <- .brs_cell(v_y, K, lim, interval)
+  # delta = 0 point: a proportion stays, a score uses its cell center
+  point <- ifelse(v_y > 0 & v_y < 1, v_y, cell$mid)
 
-  # ---- Mode 4: analyst supplied left + right (possibly with y) ----
-  if (has_l && has_r) {
-    left_out <- li / K
-    right_out <- ri / K
-    yt_out <- (li + ri) / (2 * K)
-    return(list(left = left_out, right = right_out, yt = yt_out))
-  }
-
-  # ---- Mode 3: analyst supplied only left or only right (NA pattern) ----
-  if (!has_y && has_r && !has_l) {
-    # Left-censored: value below right
-    left_out <- eps
-    right_out <- ri / K
-    yt_out <- ri / (2 * K)
-    return(list(left = left_out, right = right_out, yt = yt_out))
-  }
-  if (!has_y && has_l && !has_r) {
-    # Right-censored: value above left
-    left_out <- li / K
-    right_out <- 1 - eps
-    yt_out <- (li / K + 1) / 2
-    return(list(left = left_out, right = right_out, yt = yt_out))
-  }
-
-  # ---- Modes 1 & 2: y-based (possibly with explicit delta) ----
-  if (!has_y) {
-    stop(
-      "Internal error: y is required for delta-based endpoint computation.",
-      call. = FALSE
-    )
-  }
-
-  switch(as.character(d),
-    "0" = {
-      # Exact - if y is already on (0,1), use it directly; otherwise rescale
-      if (yi > 0 && yi < 1) {
-        yt_out <- yi
-      } else {
-        yt_out <- yi / K
-      }
-      list(left = yt_out, right = yt_out, yt = yt_out)
-    },
-    "1" = {
-      # Left-censored: latent value below upper bound u
-      # Boundary (y=0): u = lim/K
-      # Non-boundary (forced delta=1): u = (y + lim)/K
-      if (yi == 0) {
-        list(left = eps, right = lim / K, yt = eps)
-      } else {
-        list(left = eps, right = (yi + lim) / K, yt = yi / K)
-      }
-    },
-    "2" = {
-      # Right-censored: latent value above lower bound l
-      # Boundary (y=K): l = (K - lim)/K
-      # Non-boundary (forced delta=2): l = (y - lim)/K
-      if (yi == K) {
-        list(left = (K - lim) / K, right = 1 - eps, yt = 1 - eps)
-      } else {
-        list(left = (yi - lim) / K, right = 1 - eps, yt = yi / K)
-      }
-    },
-    "3" = {
-      # Interval-censored — midpoint geometry
-      yt_out <- yi / K
-      list(
-        left  = (yi - lim) / K,
-        right = (yi + lim) / K,
-        yt    = yt_out
-      )
-    },
-    stop("Invalid delta value: ", d, call. = FALSE)
-  )
+  # Score rows: [eps, u_s], [l_s, 1 - eps] or [l_s, u_s]; censored rows keep
+  # the cell center of the score as yt (consistent with their endpoints)
+  left <- ifelse(d == 0L, point, ifelse(d == 1L, eps, cell$left))
+  right <- ifelse(d == 0L, point, ifelse(d == 2L, 1 - eps, cell$right))
+  yt <- ifelse(d == 0L, point, cell$mid)
+  # Analyst bounds
+  left[both] <- l_u[both]
+  right[both] <- u_u[both]
+  yt[both] <- (l_u[both] + u_u[both]) / 2
+  left[only_r] <- eps
+  right[only_r] <- u_u[only_r]
+  yt[only_r] <- u_u[only_r] / 2
+  left[only_l] <- l_u[only_l]
+  right[only_l] <- 1 - eps
+  yt[only_l] <- (l_u[only_l] + 1) / 2
+  list(left = left, right = right, yt = yt, score_based = score)
 }
 
 

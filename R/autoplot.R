@@ -60,7 +60,7 @@ NULL
 #' @references
 #' Lopes, J. E. (2023). \emph{Modelos de regressao beta para dados de escala}.
 #' Master's dissertation, Universidade Federal do Parana, Curitiba.
-#' URI: https://hdl.handle.net/1884/86624.
+#' URI: https://acervodigital.ufpr.br/xmlui/handle/1884/86624.
 #'
 #' Hawker, G. A., Mian, S., Kendzerska, T., and French, M. (2011).
 #' Measures of adult pain: Visual Analog Scale for Pain (VAS Pain),
@@ -211,7 +211,7 @@ autoplot.brs <- function(object,
   theme_obj <- if (is.function(theme)) theme() else theme
   df <- data.frame(
     observed  = as.numeric(object$Y[, "yt"]),
-    predicted = as.numeric(object$hatmu)
+    predicted = as.numeric(fitted(object, type = "mu"))
   )
   probs <- seq(0, 1, length.out = bins + 1L)
   breaks <- unique(stats::quantile(df$predicted, probs = probs, na.rm = TRUE))
@@ -243,11 +243,13 @@ autoplot.brs <- function(object,
   if (any(!is.finite(scores)) || any(scores < 0L) || any(scores > K)) {
     stop("'scores' must be integers in [0, ncuts].", call. = FALSE)
   }
-  obs_scores <- .brs_observed_scores(object$Y[, "y"], K = K)
+  interval <- .brs_interval_of(object)
+  obs_scores <- .brs_observed_scores(object$Y[, "y"], K = K, interval = interval)
   obs_counts <- as.numeric(table(factor(obs_scores, levels = scores)))
   probs <- .brs_score_prob_matrix(
     mu = object$hatmu, phi = object$hatphi,
-    repar = object$repar, ncuts = K, lim = object$lim, scores = scores
+    repar = object$repar, ncuts = K, lim = object$lim, scores = scores,
+    interval = interval, cuts = .brs_cuts_of(object)
   )
   exp_counts <- colSums(probs)
   df <- rbind(
@@ -265,33 +267,42 @@ autoplot.brs <- function(object,
 }
 
 #' @keywords internal
-.brs_observed_scores <- function(y, K) {
+.brs_observed_scores <- function(y, K, interval = "mid") {
   y <- as.numeric(y)
-  if (all(y >= 0 & y <= 1, na.rm = TRUE)) {
-    out <- round(y * K)
+  # Strictly inside (0, 1) = exact values; integer scores 0/1 are scores
+  if (all(y > 0 & y < 1, na.rm = TRUE)) {
+    # Values on (0, 1): the score their cell would produce under `interval`
+    out <- .brs_score_from_unit(y, K, interval)
   } else {
-    out <- round(y)
+    # Scores, or latent fills of Mode 3 rows: the cell containing the latent score
+    out <- switch(interval, mid = round(y), right = floor(y), left = ceiling(y))
   }
   pmin(pmax(out, 0L), K)
 }
 
 #' @keywords internal
-.brs_score_prob_matrix <- function(mu, phi, repar, ncuts, lim, scores) {
+.brs_score_prob_matrix <- function(mu, phi, repar, ncuts, lim, scores,
+                                   interval = "mid", cuts = NULL) {
   eps <- 1e-10
   shp <- brs_repar(mu = mu, phi = phi, repar = repar)
 
+  # P(S = s) = F(u_s) - F(l_s) with the cells of `interval`; the border
+  # cells extend to 0 and 1. `cuts` = estimated (c_lo, c_hi) of a boundary fit.
   P <- sapply(scores, function(s) {
+    # Boundary fits: the cells (and border clamp) of the likelihood
+    cell <- if (is.null(cuts)) {
+      .brs_cell(s, ncuts, lim, interval)
+    } else {
+      .brs_cell_cut(s, ncuts, interval, cuts)
+    }
     if (s == 0L) {
-      u <- lim / ncuts
-      return(stats::pbeta(u, shp$shape1, shp$shape2))
+      return(stats::pbeta(cell$right, shp$shape1, shp$shape2))
     }
     if (s == ncuts) {
-      l <- (ncuts - lim) / ncuts
-      return(1 - stats::pbeta(l, shp$shape1, shp$shape2))
+      return(1 - stats::pbeta(cell$left, shp$shape1, shp$shape2))
     }
-    l <- (s - lim) / ncuts
-    u <- (s + lim) / ncuts
-    pmax(stats::pbeta(u, shp$shape1, shp$shape2) - stats::pbeta(l, shp$shape1, shp$shape2), eps)
+    pmax(stats::pbeta(cell$right, shp$shape1, shp$shape2) -
+      stats::pbeta(cell$left, shp$shape1, shp$shape2), eps)
   })
 
   if (is.vector(P)) {
@@ -313,17 +324,20 @@ autoplot.brs <- function(object,
   if (!is.finite(n_grid) || n_grid < 20L) stop("'n_grid' must be an integer >= 20.", call. = FALSE)
   if (!is.finite(max_curves) || max_curves < 1L) stop("'max_curves' must be an integer >= 1.", call. = FALSE)
   grid <- seq(1e-4, 1 - 1e-4, length.out = n_grid)
+  # First parameter and phi (not E[Y]): what brs_repar() expects.
   if (is.null(newdata)) {
-    ord <- order(object$hatmu)
+    pp <- .brs_predict_params(object)
+    ord <- order(.brs_mean(pp$mu, pp$phi, object$repar))
     idx <- unique(round(seq(1, length(ord), length.out = min(max_curves, length(ord)))))
-    mu <- object$hatmu[ord[idx]]
-    phi <- object$hatphi[ord[idx]]
+    mu <- pp$mu[ord[idx]]
+    phi <- pp$phi[ord[idx]]
     labels <- paste0("scenario_", seq_along(mu))
   } else {
     if (!is.data.frame(newdata)) stop("'newdata' must be a data.frame.", call. = FALSE)
     if (nrow(newdata) > max_curves) newdata <- newdata[seq_len(max_curves), , drop = FALSE]
-    mu <- predict(object, newdata = newdata, type = "response")
-    phi <- predict(object, newdata = newdata, type = "precision")
+    pp <- .brs_predict_params(object, newdata = newdata)
+    mu <- pp$mu
+    phi <- pp$phi
     labels <- paste0("scenario_", seq_along(mu))
   }
   shp <- brs_repar(mu = mu, phi = phi, repar = object$repar)

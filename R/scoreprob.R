@@ -9,14 +9,18 @@
 #' \eqn{\{0, 1, \ldots, K\}} implied by the fitted beta interval model.
 #'
 #' @details
-#' For a score \eqn{s} and \eqn{K =} \code{ncuts}, probabilities are computed as:
-#' \itemize{
-#'   \item \eqn{P(Y=s)=F(\mathrm{lim}/K)} for \eqn{s=0},
-#'   \item \eqn{P(Y=s)=1-F((K-\mathrm{lim})/K)} for \eqn{s=K},
-#'   \item \eqn{P(Y=s)=F((s+\mathrm{lim})/K)-F((s-\mathrm{lim})/K)}
-#'     for \eqn{s \in \{1,\ldots,K-1\}},
-#' }
-#' where \eqn{F} is the beta CDF under the fitted \eqn{(\mu_i,\phi_i)}.
+#' For a score \eqn{s} with cell \eqn{[l_s, u_s]} of the fit's
+#' \code{interval} (see \code{\link{brs_check}}), \eqn{P(S = s) = F(u_s) -
+#' F(l_s)} with \eqn{l_0 = 0} and \eqn{u_K = 1}, where \eqn{F} is the beta
+#' CDF under the fitted \eqn{(\mu_i, \phi_i)}. Under \code{"mid"} this is
+#' \eqn{F(\mathrm{lim}/K)} for \eqn{s = 0}, \eqn{1 - F((K - \mathrm{lim})/K)}
+#' for \eqn{s = K} and \eqn{F((s + \mathrm{lim})/K) - F((s - \mathrm{lim})/K)}
+#' otherwise; under \code{"right"}/\code{"left"} the cells are
+#' \eqn{[s, s + 1]/(K + 1)}. The rows sum to 1 whenever the cells partition
+#' \eqn{[0, 1]} (always for \code{"right"}/\code{"left"}; \code{lim = 0.5}
+#' for \code{"mid"}). A fit with \code{cutpoints = "boundary"} uses its
+#' estimated cutpoints: \eqn{u_0 = l_1 = \hat c_{lo}} and
+#' \eqn{u_{K-1} = l_K = \hat c_{hi}}.
 #'
 #' @param object A fitted \code{"brs"} object.
 #' @param newdata Optional data frame for prediction.
@@ -35,7 +39,7 @@
 #' @references
 #' Lopes, J. E. (2023). \emph{Modelos de regressao beta para dados de escala}.
 #' Master's dissertation, Universidade Federal do Parana, Curitiba.
-#' URI: https://hdl.handle.net/1884/86624.
+#' URI: https://acervodigital.ufpr.br/xmlui/handle/1884/86624.
 #'
 #' Hawker, G. A., Mian, S., Kendzerska, T., and French, M. (2011).
 #' Measures of adult pain: Visual Analog Scale for Pain (VAS Pain),
@@ -90,24 +94,21 @@ brs_predict_scoreprob <- function(object,
     stop("'scores' must be integers in [0, ncuts].", call. = FALSE)
   }
 
-  if (is.null(newdata)) {
-    mu <- object$hatmu
-    phi <- object$hatphi
-  } else {
-    if (!is.data.frame(newdata)) {
-      stop("'newdata' must be a data.frame.", call. = FALSE)
-    }
-    mu <- predict(object, newdata = newdata, type = "response")
-    phi <- predict(object, newdata = newdata, type = "precision")
+  if (!is.null(newdata) && !is.data.frame(newdata)) {
+    stop("'newdata' must be a data.frame.", call. = FALSE)
   }
+  # First parameter and phi (not E[Y]): what brs_repar() expects.
+  pp <- .brs_predict_params(object, newdata = newdata)
 
   P <- .brs_score_prob_matrix(
-    mu = mu,
-    phi = phi,
+    mu = pp$mu,
+    phi = pp$phi,
     repar = object$repar,
     ncuts = K,
     lim = object$lim,
-    scores = scores
+    scores = scores,
+    interval = .brs_interval_of(object),
+    cuts = .brs_cuts_of(object)
   )
 
   if (identical(format, "matrix")) {

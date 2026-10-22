@@ -2,102 +2,95 @@
 knitr::opts_chunk$set(
   collapse = TRUE,
   comment = "#>",
-  fig.width = 10,
+  fig.width = 7,
   fig.height = 5,
-  fig.align = "center",
-  warning = FALSE,
-  message = FALSE,
-  digits = 4
+  fig.align = "center"
 )
-
-kbl10 <- function(x, digits = 4, ...) {
-  knitr::kable(utils::head(as.data.frame(x), 10), digits = digits, align = "c", ...)
-}
 
 ## ----library------------------------------------------------------------------
 library(betaregscale)
 
-## ----simulate-fit-------------------------------------------------------------
-set.seed(2026)
-n <- 220
-d <- data.frame(
-  x1 = rnorm(n),
-  x2 = rnorm(n),
-  z1 = rnorm(n)
+## ----data---------------------------------------------------------------------
+set.seed(2023)
+nrs <- data.frame(
+  time = factor(rep(c("6h", "12h", "24h"), each = 80),
+                levels = c("6h", "12h", "24h")),
+  age = round(rnorm(240, 50, 12)),
+  trt = rbinom(240, 1, 0.5)
 )
+nrs$age_c <- (nrs$age - 50) / 10
+eta <- -0.6 + c(0, 0.5, -0.3)[nrs$time] + 0.2 * nrs$age_c - 0.5 * nrs$trt
+shp <- brs_repar(mu = plogis(eta), phi = 0.2, repar = 2)
+nrs$y <- round(10 * rbeta(240, shp$shape1, shp$shape2))
 
-sim <- brs_sim(
-  formula = ~ x1 + x2 | z1,
-  data = d,
-  beta = c(0.20, -0.45, 0.25),
-  zeta = c(0.15, -0.30),
-  ncuts = 100,
-  repar = 2
-)
+fit <- brs(y ~ time + age_c + trt, data = nrs, ncuts = 10)
+fit
 
-fit_fixed <- brs(y ~ x1 + x2, data = sim, repar = 2)
-fit_var <- brs(y ~ x1 + x2 | z1, data = sim, repar = 2)
-
-## ----table--------------------------------------------------------------------
-tab <- brs_table(
-  fixed = fit_fixed,
-  variable = fit_var,
-  sort_by = "AIC"
-)
-kbl10(tab)
-
-## ----me-----------------------------------------------------------------------
-set.seed(2026) # For marginal effects simulation
-me_mean <- brs_marginaleffects(
-  fit_var,
-  model = "mean",
-  type = "response",
-  interval = TRUE,
-  n_sim = 120
-)
-kbl10(me_mean)
-
-set.seed(2026) # Reset seed for reproducibility
-me_precision <- brs_marginaleffects(
-  fit_var,
-  model = "precision",
-  type = "link",
-  interval = TRUE,
-  n_sim = 120
-)
-kbl10(me_precision)
+## ----predict------------------------------------------------------------------
+nd <- data.frame(time = c("6h", "12h", "24h"), age_c = 0, trt = 0)
+cbind(nd,
+      mu = predict(fit, nd),
+      score = predict(fit, nd, type = "score"),
+      expected_score = predict(fit, nd, type = "expected_score"))
+predict(fit, nd, type = "quantile", at = c(0.25, 0.5, 0.75))
 
 ## ----scoreprob----------------------------------------------------------------
-P <- brs_predict_scoreprob(fit_var, scores = 0:10)
-dim(P)
-kbl10(P[1:6, 1:5])
-kbl10(
-  data.frame(row_sum = rowSums(P)),
-  digits = 4
-)
+round(brs_predict_scoreprob(fit, newdata = nd), 3)
+head(brs_predict_scoreprob(fit, newdata = nd, scores = 0:2, format = "long"))
 
-## ----autoplot, eval = requireNamespace("ggplot2", quietly = TRUE)-------------
-autoplot.brs(fit_var, type = "calibration")
-autoplot.brs(fit_var, type = "score_dist", scores = 0:20)
-autoplot.brs(fit_var, type = "cdf", max_curves = 4)
-autoplot.brs(fit_var, type = "residuals_by_delta", residual_type = "rqr")
+## ----marginal-----------------------------------------------------------------
+brs_marginal(fit, nd, type = "exceed", k = 4)
+brs_marginal(fit, nd, type = "expected_score",
+             contrast = rbind(c(2, 1), c(3, 1)))
+
+## ----marginal-sim-------------------------------------------------------------
+set.seed(1)
+brs_marginal(fit, nd[1:2, ], type = "expected_score", contrast = c(2, 1),
+             se_method = "simulation", n_sim = 200)
+
+## ----ame----------------------------------------------------------------------
+set.seed(2)
+ame <- brs_marginaleffects(fit, n_sim = 100, keep_draws = TRUE)
+ame
+
+## ----ame-plot, fig.height = 3-------------------------------------------------
+autoplot.brs_marginaleffects(ame, type = "forest")
+
+## ----residuals----------------------------------------------------------------
+set.seed(1)
+r_q <- residuals(fit, type = "rqr")
+c(mean = mean(r_q), sd = sd(r_q))
+r_d <- residuals(fit, type = "cell_deviance")
+c(sum_sq = sum(r_d^2), minus2logLik = -2 * as.numeric(logLik(fit)))
+
+## ----plot, fig.height = 6-----------------------------------------------------
+plot(fit, gg = TRUE)
+
+## ----autoplot, fig.height = 4-------------------------------------------------
+autoplot.brs(fit, type = "calibration")
+autoplot.brs(fit, type = "score_dist")
+
+## ----cens, fig.height = 5-----------------------------------------------------
+brs_cens(fit, gg = TRUE)
+
+## ----bootstrap----------------------------------------------------------------
+set.seed(3)
+boot <- brs_bootstrap(fit, R = 49, keep_draws = TRUE)
+boot
+
+## ----bootstrap-plot, fig.height = 4-------------------------------------------
+autoplot.brs_bootstrap(boot, type = "ci_forest")
 
 ## ----cv-----------------------------------------------------------------------
-set.seed(2026) # For cross-validation reproducibility
-cv_res <- brs_cv(
-  y ~ x1 + x2 | z1,
-  data = sim,
-  k = 3,
-  repeats = 1,
-  repar = 2
-)
+set.seed(4)
+cv_full <- brs_cv(y ~ time + age_c + trt, data = nrs, k = 5, ncuts = 10)
+set.seed(4)
+cv_time <- brs_cv(y ~ time, data = nrs, k = 5, ncuts = 10)
+cv_full
+c(full = mean(cv_full$log_score), time_only = mean(cv_time$log_score))
 
-kbl10(cv_res)
-kbl10(
-  data.frame(
-    metric = c("log_score", "rmse_yt", "mae_yt"),
-    mean = colMeans(cv_res[, c("log_score", "rmse_yt", "mae_yt")], na.rm = TRUE)
-  ),
-  digits = 4
-)
+## ----tables-------------------------------------------------------------------
+brs_est(fit)
+fit_time <- brs(y ~ time, data = nrs, ncuts = 10)
+brs_table(full = fit, time_only = fit_time, sort_by = "AIC")
 

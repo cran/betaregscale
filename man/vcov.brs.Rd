@@ -4,13 +4,13 @@
 \alias{vcov.brs}
 \title{Variance-covariance matrix of estimated coefficients}
 \usage{
-\method{vcov}{brs}(object, model = c("full", "mean", "precision"), ...)
+\method{vcov}{brs}(object, model = c("full", "mean", "precision", "cutpoints"), ...)
 }
 \arguments{
-\item{object}{A fitted \code{"betaregscale"} object.}
+\item{object}{A fitted \code{"brs"} object.}
 
 \item{model}{Character: which component (\code{"full"},
-\code{"mean"}, or \code{"precision"}).}
+\code{"mean"}, \code{"precision"} or \code{"cutpoints"}).}
 
 \item{...}{Ignored.}
 }
@@ -19,6 +19,12 @@ A square numeric matrix.
 }
 \description{
 Variance-covariance matrix of estimated coefficients
+}
+\details{
+\eqn{(-H)^{-1}} with \eqn{H} the Hessian of the log-likelihood at the
+estimate. No generalized inverse is used: a singular Hessian gives an
+\code{NA} matrix, and negative or non-finite variances become \code{NA}
+(row and column); both cases warn (see \code{fit$diagnostics}).
 }
 \examples{
 \donttest{

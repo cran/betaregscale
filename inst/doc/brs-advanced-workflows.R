@@ -1,167 +1,111 @@
 ## ----setup, include = FALSE---------------------------------------------------
-library(betaregscale)
 knitr::opts_chunk$set(
   collapse = TRUE,
   comment = "#>",
-  fig.width = 10,
+  fig.width = 7,
   fig.height = 5,
-  fig.align = "center",
-  warning = FALSE,
-  message = FALSE,
-  digits = 4
+  fig.align = "center"
 )
-set.seed(2026)
-
-kbl10 <- function(x, n = 10, digits = 4, ...) {
-  knitr::kable(utils::head(as.data.frame(x), n), digits = digits, align = "c", ...)
-}
 
 ## ----library------------------------------------------------------------------
 library(betaregscale)
 
-## ----data-sim-----------------------------------------------------------------
-n <- 150
-d <- data.frame(
-  x1 = rnorm(n),
-  x2 = rnorm(n),
-  z1 = rnorm(n)
-)
+## ----var-sim------------------------------------------------------------------
+set.seed(11)
+d <- data.frame(x1 = rnorm(300), x2 = rbinom(300, 1, 0.5), z1 = rnorm(300))
+sv <- brs_sim(~ x1 + x2 | z1, data = d, beta = c(-0.2, 0.5, -0.5),
+              zeta = c(qlogis(0.15), 0.6), ncuts = 10)
+table(sv$y)
 
-sim <- brs_sim(
-  formula = ~ x1 + x2 | z1,
-  data = d,
-  beta = c(0.15, 0.55, -0.30),
-  zeta = c(-0.10, 0.35),
-  link = "logit",
-  link_phi = "logit",
-  ncuts = 100,
-  repar = 2
-)
+## ----var-fit------------------------------------------------------------------
+fit_const <- brs(y ~ x1 + x2, data = sv)
+fit_var <- brs(y ~ x1 + x2 | z1, data = sv)
+anova(fit_const, fit_var)
+summary(fit_var)
 
-kbl10(head(sim, 10))
-kbl10(
-  data.frame(
-    n = nrow(sim),
-    exact = sum(sim$delta == 0),
-    left = sum(sim$delta == 1),
-    right = sum(sim$delta == 2),
-    interval = sum(sim$delta == 3)
-  ),
-  digits = 4
-)
+## ----var-coef-----------------------------------------------------------------
+coef(fit_var, model = "precision")
+nd <- data.frame(x1 = 0, x2 = 0, z1 = c(-1, 0, 1))
+cbind(nd, sigma = predict(fit_var, nd, type = "precision"),
+      sd_latent = 10 * sqrt(predict(fit_var, nd, type = "variance")))
 
-## ----fit-candidates-----------------------------------------------------------
-fit_logit <- brs(y ~ x1 + x2 | z1, data = sim, link = "logit", repar = 2)
-fit_probit <- brs(y ~ x1 + x2 | z1, data = sim, link = "probit", repar = 2)
-fit_cauchit <- brs(y ~ x1 + x2 | z1, data = sim, link = "cauchit", repar = 2)
+## ----cut-sim------------------------------------------------------------------
+set.seed(1)
+heap <- brs_sim(~ x1 + x2, data = d, beta = c(0, 0.5, -0.6),
+                phi = qlogis(0.2), ncuts = 10, cutpoints = c(0.12, 0.88))
+table(heap$y)
 
-tab_rank <- brs_table(
-  logit = fit_logit,
-  probit = fit_probit,
-  cauchit = fit_cauchit
-)
-kbl10(tab_rank)
+## ----cut-fit------------------------------------------------------------------
+fit_fix <- brs(y ~ x1 + x2, data = heap)
+fit_bnd <- brs(y ~ x1 + x2, data = heap, cutpoints = "boundary")
+anova(fit_fix, fit_bnd)
 
-## ----inference-stack----------------------------------------------------------
-kbl10(brs_est(fit_logit))
-kbl10(confint(fit_logit))
+## ----cut-summary--------------------------------------------------------------
+summary(fit_bnd)
+confint(fit_bnd, model = "cutpoints")
 
-# Draws are kept so that the plots below can reuse this single fit rather
-# than resampling a second time.
-boot_tab <- brs_bootstrap(fit_logit, R = 30, level = 0.95, keep_draws = TRUE)
-kbl10(head(boot_tab, 10))
+## ----cut-pmf------------------------------------------------------------------
+obs <- prop.table(table(factor(heap$y, levels = 0:10)))
+round(cbind(observed = as.numeric(obs),
+            fixed = colMeans(brs_predict_scoreprob(fit_fix)),
+            boundary = colMeans(brs_predict_scoreprob(fit_bnd))), 3)
 
-set.seed(2026) # For marginal effects simulation
-ame_mu <- brs_marginaleffects(
-  fit_logit,
-  model = "mean",
-  type = "response",
-  interval = TRUE,
-  n_sim = 60,
-  keep_draws = TRUE
-)
-kbl10(ame_mu)
+## ----cut-cv-------------------------------------------------------------------
+set.seed(2)
+cv_fix <- brs_cv(y ~ x1 + x2, data = heap, k = 5)
+set.seed(2)
+cv_bnd <- brs_cv(y ~ x1 + x2, data = heap, k = 5, cutpoints = "boundary")
+c(fixed = mean(cv_fix$log_score), boundary = mean(cv_bnd$log_score))
 
-## ----inference-visual---------------------------------------------------------
-if (requireNamespace("ggplot2", quietly = TRUE)) {
-  autoplot.brs_bootstrap(
-    boot_tab,
-    type = "ci_forest",
-    title = "Bootstrap (percentile) vs Wald intervals"
-  )
-  autoplot.brs_marginaleffects(ame_mu, type = "forest")
+## ----links--------------------------------------------------------------------
+fits <- lapply(c(logit = "logit", probit = "probit", cloglog = "cloglog"),
+               function(l) brs(y ~ x1 + x2 | z1, data = sv, link = l))
+brs_table(models = fits, sort_by = "AIC")
+
+## ----ordinal------------------------------------------------------------------
+X <- model.matrix(~ x1 + x2, data = heap)[, -1]
+s <- heap$y
+K <- 10
+# Negative log-likelihood; thresholds kept ordered by positive increments
+nll_ord <- function(par) {
+  theta <- cumsum(c(par[1], exp(par[2:K])))
+  eta <- drop(X %*% par[-(1:K)])
+  cum <- cbind(0, plogis(outer(-eta, theta, "+")), 1)
+  -sum(log(cum[cbind(seq_along(s), s + 2)] - cum[cbind(seq_along(s), s + 1)]))
 }
+start <- c(qlogis(mean(s == 0)), rep(log(0.4), K - 1), 0, 0)
+ord <- optim(start, nll_ord, method = "BFGS", control = list(maxit = 1000))
+ord$convergence
 
-## ----prediction-layer---------------------------------------------------------
-score_prob <- brs_predict_scoreprob(fit_logit, scores = 0:10)
-kbl10(score_prob[1:8, 1:7])
+ll <- c(brs_fixed = as.numeric(logLik(fit_fix)),
+        brs_boundary = as.numeric(logLik(fit_bnd)),
+        cumulative_logit = -ord$value)
+df <- c(length(coef(fit_fix)), length(coef(fit_bnd)), length(ord$par))
+data.frame(logLik = ll, df = df, AIC = -2 * ll + 2 * df)
 
-## ----cv-layer-----------------------------------------------------------------
-set.seed(2026) # For cross-validation reproducibility
-cv_tab <- brs_cv(
-  y ~ x1 + x2 | z1,
-  data = sim,
-  k = 5,
-  repeats = 2,
-  repar = 2
-)
-kbl10(head(cv_tab, 10))
-
-## ----mixed-data---------------------------------------------------------------
-g <- 10
-ni <- 25
-id <- factor(rep(seq_len(g), each = ni))
-n_mm <- length(id)
-x1 <- rnorm(n_mm)
-x2 <- rbinom(n_mm, size = 1, prob = 1 / 2)
-
-b0 <- rnorm(g, sd = 0.40)
-b1 <- rnorm(g, sd = 0.22)
-
-eta_mu <- 0.20 + 0.65 * x1 - 0.30 * x2 + b0[id] + b1[id] * x1
-eta_phi <- rep(-0.20, n_mm)
-
-mu <- plogis(eta_mu)
-phi <- plogis(eta_phi)
-shp <- brs_repar(mu = mu, phi = phi, repar = 2)
-y <- round(stats::rbeta(n_mm, shp$shape1, shp$shape2) * 100)
-
-dmm <- data.frame(y = y, id = id, x1 = x1, x2 = x2)
-kbl10(head(dmm, 10))
-
-## ----mixed-fit----------------------------------------------------------------
-fit_brs <- brs(y ~ x1 + x2, data = dmm, repar = 2)
-fit_ri <- brsmm(y ~ x1 + x2, random = ~ 1 | id, data = dmm, repar = 2)
-fit_rs <- brsmm(y ~ x1 + x2, random = ~ 1 + x1 | id, data = dmm, repar = 2)
-
-tab_lr <- anova(fit_brs, fit_ri, fit_rs, test = "Chisq")
-kbl10(data.frame(model = rownames(tab_lr), tab_lr, row.names = NULL))
-
-## ----llr-decision-------------------------------------------------------------
-tab_lr_df <- data.frame(model = rownames(tab_lr), tab_lr, row.names = NULL)
-tab_lr_df$decision <- c(
-  "baseline",
-  ifelse(is.na(tab_lr_df$`Pr(>Chisq)`[2]), "inspect AIC/BIC + diagnostics",
-    ifelse(tab_lr_df$`Pr(>Chisq)`[2] < 0.05, "prefer M1 over M0", "prefer M0 (parsimony)")
-  ),
-  ifelse(is.na(tab_lr_df$`Pr(>Chisq)`[3]), "inspect AIC/BIC + diagnostics",
-    ifelse(tab_lr_df$`Pr(>Chisq)`[3] < 0.05, "prefer M2 over M1", "prefer M1 (parsimony)")
-  )
-)
-kbl10(tab_lr_df)
-
-## ----ranef-study--------------------------------------------------------------
-rs <- brsmm_re_study(fit_rs)
-print(rs)
-kbl10(rs$summary)
-kbl10(rs$D)
-kbl10(rs$Corr)
-
-## ----ranef-plots--------------------------------------------------------------
-if (requireNamespace("ggplot2", quietly = TRUE)) {
-  autoplot.brsmm(fit_rs, type = "ranef_caterpillar")
-  autoplot.brsmm(fit_rs, type = "ranef_density")
-  autoplot.brsmm(fit_rs, type = "ranef_pairs")
-  autoplot.brsmm(fit_rs, type = "ranef_qq")
-}
+## ----mc-design, eval = FALSE--------------------------------------------------
+# R <- 200L
+# beta <- c(0.5, 0.2, -0.7)
+# grid <- expand.grid(sigma = c(0.08, 0.2, 0.4), n = c(100L, 500L),
+#                     K = c(10L, 100L))
+# one_cell <- function(sigma, n, K) {
+#   set.seed(1000 + n + K + round(100 * sigma))
+#   d <- data.frame(x1 = rnorm(n), x2 = rbinom(n, 1, 0.5))   # fixed design
+#   truth <- c(beta, qlogis(sigma))
+#   est <- se <- matrix(NA_real_, R, 4)
+#   for (r in seq_len(R)) {
+#     s <- brs_sim(~ x1 + x2, data = d, beta = beta, phi = qlogis(sigma),
+#                  ncuts = K)
+#     f <- tryCatch(brs(y ~ x1 + x2, data = s), error = function(e) NULL)
+#     if (is.null(f) || f$convergence != 0L) next
+#     est[r, ] <- coef(f)
+#     se[r, ] <- sqrt(diag(vcov(f)))
+#   }
+#   ok <- stats::complete.cases(est, se)
+#   err <- est[ok, ] - rep(truth, each = sum(ok))
+#   data.frame(sigma, n, K, par = c("b0", "b1", "b2", "logit_sigma"),
+#              bias = colMeans(err), rmse = sqrt(colMeans(err^2)),
+#              cover = colMeans(abs(err) <= qnorm(0.975) * se[ok, ]))
+# }
+# res <- do.call(rbind, Map(one_cell, grid$sigma, grid$n, grid$K))
 

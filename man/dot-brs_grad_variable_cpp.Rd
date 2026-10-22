@@ -2,7 +2,7 @@
 % Please edit documentation in R/RcppExports.R
 \name{.brs_grad_variable_cpp}
 \alias{.brs_grad_variable_cpp}
-\title{C++ gradient for variable-dispersion log-likelihood}
+\title{C++ gradient for the variable-dispersion log-likelihood}
 \usage{
 .brs_grad_variable_cpp(
   param,
@@ -18,30 +18,26 @@
 )
 }
 \arguments{
-\item{param}{Parameter vector.}
+\item{param}{Numeric vector: \code{ncol(X)} beta then \code{ncol(Z)} gamma.}
 
-\item{X}{Mean design matrix.}
+\item{X, Z}{Design matrices of the mean (n x p) and dispersion (n x q).}
 
-\item{Z}{Dispersion design matrix.}
+\item{y_left, y_right}{Interval endpoints on (0, 1).}
 
-\item{y_left}{Left endpoints.}
+\item{yt}{Exact response on (0, 1) (used when \code{delta = 0}).}
 
-\item{y_right}{Right endpoints.}
+\item{delta}{Integer censoring indicators (0,1,2,3).}
 
-\item{yt}{Midpoint responses.}
+\item{link_mu_code, link_phi_code}{Integer link codes.}
 
-\item{delta}{Integer censoring indicators.}
-
-\item{link_mu_code}{Integer mean link code.}
-
-\item{link_phi_code}{Integer dispersion link code.}
-
-\item{repar}{Integer reparameterization type.}
+\item{repar}{Integer reparameterization type (0, 1, or 2).}
 }
 \value{
-Numeric gradient vector.
+Numeric gradient vector of length \code{ncol(X) + ncol(Z)}.
 }
 \description{
-Central-difference gradient for the variable-dispersion model.
+Chain rule on the linear predictors:
+  \code{crossprod(X, d_mu)} and \code{crossprod(Z, d_phi)}
+  (see \code{.brs_grad_fixed_cpp}).
 }
 \keyword{internal}

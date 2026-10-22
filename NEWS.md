@@ -1,9 +1,387 @@
+# betaregscale 3.1.1
+
+* The dissertation reference now links to the repository page directly.
+
+# betaregscale 3.1.0
+
+## New features
+
+### Estimable boundary cutpoints
+
+* `brs()` and `brsmm()` gain `cutpoints = c("fixed", "boundary")`.
+  `"boundary"` estimates the cutpoint between scores 0 and 1 and the one
+  between `K - 1` and `K`, keeping the other cutpoints of the interval map.
+  This fits rating data that pile up at the ends of the scale more than the
+  half-width border cells allow. The fixed map is nested at an interior
+  point, so `anova(fixed, boundary)` is a 2-df likelihood-ratio test when
+  both cutpoints are identified (`ncuts >= 4` in practice).
+* Works with the three `interval` maps, fixed and variable dispersion, and
+  Laplace, AGHQ and QMC integration. `summary()` reports the cutpoints on
+  (0, 1) and on the score scale with delta-method standard errors; score
+  probabilities, expected scores, quantile residuals, `brs_bootstrap()` and
+  `brs_cv()` use the estimated cutpoints.
+* Requirements: score data (no exact values or analyst-supplied censoring),
+  `lim = 0.5`, `ncuts >= 3` (weak identification warning for 3) and observed
+  scores 0, 1, `K - 1` and `K`. A collapsing border cell warns.
+* `coef()`, `vcov()` and `confint()` accept `model = "cutpoints"`;
+  `brs_est()` gives no z-test for the cutpoint parameters.
+* `brs_sim()` gains `cutpoints = c(c_lo, c_hi)` to simulate scores coarsened
+  with given boundary cutpoints.
+
+### Marginal predictions on the score scale
+
+* New `brs_marginal()`: score probabilities, expected scores and exceedance
+  probabilities `P(S >= k)` with standard errors and intervals, plus
+  differences between rows (e.g. time contrasts). For `brsmm()` fits the
+  random effects are integrated out (population-averaged values), or set to
+  zero with `conditional = TRUE`; under a nonlinear link these differ.
+  Standard errors use the delta method over all parameters (including
+  random-effect and cutpoint parameters) or parameter draws.
+* New `brs_loglik_contrib()`: log-likelihood contributions per observation
+  (`brs`) or per group (`brsmm`, marginal over the random effects), also for
+  new data at the fitted parameters. They add up to `logLik()`.
+
+### Group-level cross-validation
+
+* New `brsmm_cv()`: cross-validation with folds formed by group. Held-out
+  groups are scored by their marginal log-likelihood (log probability of
+  the observed scores). Folds can be given per row or by group, are returned
+  in `attr(, "folds")` for reuse, and `seed` makes them reproducible.
+
+### Simulation
+
+* New `brsmm_sim()`: clustered scores from the `brsmm()` model, with random
+  effects `b ~ N(0, D)` given by their SDs and correlations, the coarsening
+  of `brs_sim()` (interval maps, boundary cutpoints), and the true random
+  effects and parameters (in `coef()` order) as attributes.
+* New `simulate()` methods for `brs` and `brsmm` fits (`nsim`, `seed`). For
+  `brsmm`, `re = "marginal"` (default) draws new random effects and
+  `re = "conditional"` keeps the conditional modes.
+
+### Residuals
+
+* `residuals()` of `brsmm` fits gains `re = c("conditional", "marginal",
+  "posterior")` for `type = "rqr"` and `"cell_deviance"`. Marginal residuals
+  integrate the random effects out; posterior residuals use one draw of each
+  group's random effects from its posterior (importance resampling from the
+  Gaussian approximation at the mode, with `n_draws` proposals per group,
+  default 200). Both are N(0, 1) under the model,
+  without the shrinkage of the conditional modes. The default is unchanged.
+* New residual type `"cell_deviance"` for `brs` and `brsmm` fits:
+  `sign * sqrt(-2 log P)` from the probability of the observed cell, signed
+  by the observed minus the expected score. For score data their squares
+  add up to `-2 logLik`.
+
+### Information criteria
+
+* `BIC()` for `brsmm` fits gains `n = c("obs", "groups")`. `BIC()` of `brs`
+  and `brsmm` fits returns a `df`/`BIC` table when given several models; the
+  single-model value is unchanged. `BIC()` of a `brs` fit accepts `n` and
+  stops for `n = "groups"`.
+
+## Other changes
+
+* `AIC()` of `brs` and `brsmm` fits returns a `df`/`AIC` table when given
+  several models, as `BIC()` does; extra models were ignored before. The
+  single-model value is unchanged.
+* `print()` and `summary()` name the second coefficient block by `repar`:
+  dispersion model for sigma (`repar = 2`), precision model for phi
+  (`repar = 1`) or shape q model (`repar = 0`, where the first block is the
+  shape p model). It was labeled a precision model under every `repar`.
+* Fits whose Hessian is not negative definite now also warn when the largest
+  absolute gradient exceeds 0.1, since the remaining log-likelihood gain
+  cannot be measured there. This can add a warning to some fixed-map fits.
+* `anova()` states why it refuses fits with different `interval` maps: the
+  maps are not nested, so no likelihood-ratio test exists.
+
+## Documentation
+
+* The README is a short landing page. The vignettes are organized as:
+  model and theory (`brs-intro`), mixed models (`brs-mm`), post-estimation
+  tools (`brs-analyst-tools`) and variable dispersion, boundary cutpoints
+  and model comparison (`brs-advanced-workflows`).
+* The help of `brs()`, `brs_check()` and `anova()`, and the introduction
+  vignette, state that `logLik()`, `AIC()` and `BIC()` are comparable across
+  `interval` maps for score data, since each map gives a probability mass
+  function over the same scores.
+
+# betaregscale 3.0.0
+
+Major release: some calls accepted by 2.7.4 now stop and some results
+change. With the defaults
+(`repar = 2`, `interval = "mid"`, `lim = 0.5`) and well-behaved data,
+estimates agree with 2.7.4 to optimizer tolerance; the sections below give
+every change and its reason.
+
+## Breaking changes
+
+* Links are checked against `repar`: `identity`, `inverse` and `1/mu^2` are
+  rejected for positive parameters, and under `repar = 1` the default
+  `link_phi` is now `"log"` (it was `"logit"`, which capped the precision
+  at 1).
+* Fits change on data with observations far in a tail (the `1e-15`
+  probability floor of the likelihood is gone), and new starting values move
+  some variable-dispersion fits to higher optima.
+* Input accepted with a warning or silently now stops: `lim` outside
+  `(0, 0.5]`, scores outside `0..ncuts`, `delta = 3` with `left == right`,
+  `NA` in a prepared `delta`, rank-deficient designs.
+* `anova()` refuses fits with different `interval`, `ncuts`, `lim` or `nobs`.
+* `summary()` of a `brsmm` fit reports SD/Corr intervals instead of z-tests
+  on `log(sd)`; the ICC of `brsmm_re_study()` uses the beta level-1 variance
+  instead of `pi^2/3`.
+* `vcov()` returns `NA` (it returned 0) for variances it cannot estimate. The
+  default Hessian is the compiled one (`hessian_method = "cpp"`; standard
+  errors agree with `numDeriv` to 1e-8).
+* `brs_check()` treats values in `(0, 1)` as exact per observation, as
+  `brs_prep()` does.
+* QMC with two or more random effects is a different estimator
+  (symmetric-root scaling of the nodes).
+
+## Bootstrap, fit diagnostics and mixed-model inference
+
+* `brs_bootstrap()` simulates only the response, at the fitted shapes, and
+  refits the original formula on a copy of the data: factors, `log(x)`,
+  `0 + x`, any response name and variable dispersion work (they ended in
+  "Too few successful bootstrap replicates (0)"). Each row keeps its
+  observation mechanism: exact values stay continuous (they were re-gridded
+  to `delta = 3`), scores are re-coarsened on the fit's grid, analyst
+  thresholds (`brs_prep()` Modes 2-4) are kept as fixed, non-informative
+  thresholds and `delta` is re-drawn by the cell of their partition where the
+  new value falls (conservative when the original design had more thresholds
+  than a row records; an approximation for Mode 2 rows with a forced `delta`).
+  Failed replicates are counted (`n_failed`, `fail_rate`) and printed; the
+  "basic" MCSE limits were swapped; `"bca"` warns once per session that it is
+  an approximation.
+* `brs()`/`brsmm()` stop on rank-deficient design matrices, warn on near
+  collinearity, and check the gradient, the Hessian and the likelihood
+  clamps after `optim()` (`fit$diagnostics`, one-line warnings; the gradient
+  check is the log-likelihood gain of the remaining Newton step, above 0.01).
+  `vcov()` no longer uses a generalized inverse: variances it cannot estimate
+  are `NA` (they were 0). `brsmm()` flags a variance component on the
+  boundary. `logLik()` of a `brs()` fit is evaluated exactly at the returned
+  estimate.
+* `brsmm`: `summary()` reports SD/Corr with transformed Wald intervals and
+  no z-test on `log(sd)`; `anova()` uses the chi-bar-square mixture
+  `1/2 chi2(Df - 1) + 1/2 chi2(Df)` when a model adds one random-effect term
+  (`1/2 chi2(0) + 1/2 chi2(1)` for `brs` against a random intercept) and says
+  so in its heading; the ICC of `brsmm_re_study()` uses the beta level-1
+  variance of `logit(Y)` instead of `pi^2/3` (`NA` with a warning when the
+  clamp of the mean drives it, e.g. probit or cloglog links with a large
+  random-effect SD); `control` is merged into `list(maxit = 2000)`.
+* `summary()` leaves the RNG state untouched. `brs_check()` treats values in
+  `(0, 1)` as exact per observation, as `brs_prep()` does, and warns on input
+  mixing them with values `>= 1` (half-point scores: use `y * 2` and
+  `ncuts * 2`). `brs_sim(delta = 1 or 2)` warns
+  (informative censoring, no finite MLE) and keeps covariates of `0 + x`
+  formulas; `brs_prep()` warns on rows covering the whole scale. Marginal
+  effects honor `| 0 + z`; repar 2 variable-dispersion starts use the
+  moment intercept with zero slopes. This changes some fits, to an equal or
+  higher log-likelihood with fewer iterations, and a `brsmm` variable-dispersion fit (200 groups x 25)
+  that had "converged" to a wrong point (intercept 0.94, true 0.2) now gains
+  1214 in log-likelihood (intercept 0.14).
+
+## Interval direction (`interval`)
+
+* New `interval = c("mid", "right", "left")` in `brs_check()`, `brs_prep()`,
+  `brs()`, `brsmm()` and `brs_sim()` (the dissertation's `m`, `r`, `l`). Score
+  `s` maps to `[s - lim, s + lim] / K` (`"mid"`, default, unchanged) or to
+  `[s, s + 1] / (K + 1)` (`"right"`/`"left"`: `K + 1` equal cells). This is a
+  package choice that differs from the dissertation (which divides by `K`):
+  `"right"` and `"left"` give the same likelihood and differ only in
+  `predict(type = "score")`, so chapter 4's opposite intercept biases vanish.
+  `delta` comes from the score (`0 -> 1`, `K -> 2`, else `3`).
+
+* `brs_sim()` generates scores by the same mechanism the likelihood assumes
+  and always attaches `is_prepared`/`ncuts`/`lim`/`interval`; `brs()` and
+  `brsmm()` reuse these attributes.
+
+* `lim` outside `(0, 0.5]` is an error, `lim < 0.5` warns (partial
+  coarsening). `anova()` refuses fits with different `interval`, `ncuts`,
+  `lim` (only under `"mid"`) or `nobs`. New `predict()` types `"score"`
+  (latent score) and `"expected_score"` (expected recorded score).
+
+* `brs_check()` now stops on scores outside `0..K` (it warned and the
+  observation contributed `-1e6` to the log-likelihood), and `brs_check()`/
+  `brs_prep()` reject `delta = 3` with `left == right`. `brs_prep()` checks
+  analyst bounds against the latent range of the direction and makes an
+  analyst interval that reaches 0 or 1 left- or right-censored.
+
+## Reparameterizations and links
+
+* The three schemes of `brs_repar()` model different parameters, so the
+  admissible links now depend on `repar` and incompatible combinations are
+  rejected with an error that prints the table: `repar = 0` (shapes `p, q`,
+  both on `(0, Inf)`): `link` and `link_phi` in `{log, sqrt}`; `repar = 1`
+  (mean, precision): `link` in `{logit, probit, cauchit, cloglog}`,
+  `link_phi` in `{log, sqrt}`; `repar = 2` (mean, dispersion): both in
+  `{logit, probit, cauchit, cloglog}`. `identity`, `inverse` and `1/mu^2`
+  are no longer accepted for positive parameters (their inverse does not map
+  the real line onto `(0, Inf)`); with `sqrt` a warning is issued after the
+  fit when a fitted linear predictor is `<= 0` (flat inverse link). Link
+  names are matched exactly (no partial matching).
+
+* `link` and `link_phi` default to `NULL` in `brs()`, `brs_fit_fixed()`,
+  `brs_fit_var()`, `brsmm()` and `brs_sim()`, and resolve by `repar`:
+  `0 -> log/log`, `1 -> logit/log`, `2 -> logit/logit`. The old default
+  `link_phi = "logit"` under `repar = 1` squashed the precision into
+  `(0, 1)`: with true precision 20 it estimated 0.999999 (log-likelihood
+  -2483 against -1885 with the `log` link).
+
+* Under `repar = 0` the fitted object keeps the shape `p` in `hatmu` /
+  `fitted_mu` (and `brs_repar(mu = )` takes `p > 0`), but every user-facing
+  mean now is `E[Y] = a / (a + b)`: `fitted()`, `predict(type =
+  "response")`, response/Pearson residuals, marginal effects and the
+  calibration plots. `predict()` used to return `p` (0.949 where the mean
+  was 0.493). Weighted/sweighted residuals are computed from the shapes
+  (`digamma(a) - digamma(b)`, `trigamma(a) + trigamma(b)`), the pseudo
+  R-squared compares `E[Y]` and `y` on the logit scale under `repar = 0`,
+  and starting values for the shapes come from the method of moments.
+  `brs_predict_scoreprob(newdata = )`, `brs_cv()` and the CDF plot no
+  longer feed `predict(type = "response")` back into `brs_repar()`.
+  Identical results under `repar = 1, 2`.
+
+* `brsmm()` now runs the same input validation as `brs()`: `repar` outside
+  `0:2` (which used to fall into the C++ `default:` branch silently),
+  `ncuts`, `lim` and the links.
+
+* `ncuts` and `lim` default to `NULL` in `brs()` and `brsmm()` and are taken
+  from the attributes that `brs_prep()` (and now `brs_sim()`) store on the
+  data; an explicit value that differs from the stored one is ignored with
+  a warning. Refitting prepared data with another `ncuts` made
+  `brs_predict_scoreprob()` rows sum to 0.05 instead of 1. `brs_sim()`
+  always attaches `is_prepared`, `ncuts` and `lim` (it did so only when
+  `delta` was given).
+
+* The compiled likelihood clamped the inverse-linked first parameter to
+  `(1e-5, 1 - 1e-5)` for every `repar`, so under `repar = 0` the truth and
+  the "MLE" were both evaluated with the shape `p` capped at `0.99999`.
+  `clamp_mu_by_repar()` in `src/brs_common.h` now uses `[1e-5, 1e8]` for
+  the shape and `[1e-5, 1 - 1e-5]` for the mean, and the R side (`hatmu`,
+  `hatphi`, `predict()`) applies the same clamps.
+
+## Row alignment and input validation
+
+* `.extract_response()` and `.brsmm_row_index()` treated numeric row names as
+  row positions. After `data[-10, ]`, a permutation, or any subset that keeps
+  the original row names, `left`/`right`/`delta` and the grouping variable
+  were taken from the wrong rows, silently corrupting `brs()` on subsetted
+  data, `brs_cv()`, the BCa jackknife in `brs_bootstrap()` and `brsmm()`.
+  Rows are now always mapped by `match(rownames(mf), rownames(data))`.
+
+* The compiled `brsmm()` likelihood did no dimension checks. With a `NA` in a
+  random-slope variable, `model.matrix()` dropped a row and the group builder
+  wrote past its buffers (AddressSanitizer heap-buffer-overflow). Vector
+  lengths, `group >= 1` and `delta` in `0:3` are now validated in C++, and a
+  `NA` in a random-effects variable gives a clear R-side error.
+
+* `brs_prep()` Mode 3 rows (only `left`/`right` known) had `y = NA`, so
+  `model.frame()` dropped them and those censored observations never reached
+  the fit. They are now kept.
+
+## Likelihood: no probability floor, exact tails
+
+* The compiled likelihood floored every censored probability at `1e-15`
+  before taking the log, and chose the CDF tail by the position of the
+  interval on (0, 1) rather than by the fitted distribution. An interval far
+  above a small fitted mean (or below a large one) was computed as
+  `F(right) - F(left)` with both terms equal to 1 to machine precision, so it
+  hit the floor: the observation contributed the constant `log(1e-15)` with
+  zero gradient, and the optimizer maximized a trimmed likelihood that ignored
+  outliers. Now the tail is chosen by the mean `a / (a + b)`, `pbeta()` is
+  evaluated in plain scale on the small side, there is no floor, and below
+  `1e-240` (where R's `bratio` loses accuracy) an endpoint Laplace
+  approximation of the tail integral takes over. The endpoint clamp to
+  `[1e-5, 1 - 1e-5]` is unchanged. An R mirror of the same rules,
+  `.brs_obs_loglik()`, is used by `brs_cv()` for the log-score.
+
+  User-visible consequences: `logLik()`, `AIC()` and `brs_cv()` change on data
+  with observations far in a tail, and the precision estimate can drop a lot.
+  In an example with 200 observations and 4 outliers the estimated precision
+  went from 328 to 32; the old value was an artifact of the trimmed
+  likelihood. An interval-censored observation with `left == right`
+  (probability zero) now contributes `-1e6` instead of `log(1e-15)`.
+
+## Compiled backend: Armadillo, chain-rule derivatives, stable standard errors
+
+* The mixed-model backend (`brsmm()`) is now written in RcppArmadillo, like the
+  rest of the package; RcppEigen is no longer a dependency.
+* Gradients and Hessians use the chain rule on the linear predictors
+  (per-observation central differences, cost independent of the number of
+  coefficients). The new default `hessian_method = "cpp"` is about 16x faster
+  than `numDeriv` and agrees with it to 1e-8 in the standard errors
+  (`hessian_method = "numDeriv"` remains); `brs()` fits are 2.0-2.3x faster.
+* `brs()` accepts `start` and `control`. Bootstrap and jackknife refits
+  warm-start from the parent estimate and use the compiled Hessian: 1.4-1.8x
+  faster for `R = 100`, `n = 250`, with intervals unchanged to 6e-5 standard
+  errors.
+* `brs_marginaleffects()` draws from the Cholesky factor of the variance
+  matrix instead of its eigenvectors, so a negligible change of the variance
+  matrix no longer changes the simulated standard errors (an eigenvector sign
+  flip moved them by about 2% with `n_sim = 400`).
+* `brsmm()` passes the gradient of the chosen approximation (Laplace, AGHQ or
+  QMC; chain rule and implicit-function theorem at the modes) to `optim()`
+  and computes the Hessian from it (`hessian_method = "cpp"`, default). Standard errors of random-slope models
+  are now finite and reproducible (they were `NaN` or changed by 20-40%
+  between two practically identical optima). Fits are 1.5-6.6x faster.
+* The inner search for the random-effect modes is a Levenberg–Marquardt
+  Newton method with warm starts. It no longer returns `b = 0` when the
+  curvature there is indefinite, and the silent eigenvalue floor of 1e-8
+  (which added up to `+9.2` per direction to the Laplace value) is gone; a
+  group without a positive-definite mode is penalized and reported in
+  `fit$diagnostics$inner`.
+* AGHQ and QMC scale the nodes by the symmetric root `C^(-1/2)` of the
+  curvature, so their values no longer depend on the eigenvector sign and order
+  conventions of the LAPACK in use (random-effect dimension >= 2). For two or
+  more random effects QMC is therefore a different estimator than before; at
+  1024 points it underestimates the log-likelihood (mean error -0.05 over 30
+  two-effect data sets, -0.03 with the old scaling), so `int_method = "aghq"`
+  is recommended up to three random effects. Warm starts of the inner modes
+  are reset at every `brsmm()` call, so a fit depends only on its data and
+  start.
+* Structural errors in the compiled functions (wrong parameter length, `NA` or
+  non-finite data, group codes beyond the number of rows) stop with a clear
+  message; a `NaN` parameter gives the likelihood penalty, `+-Inf` the bounds.
+  An `NA` in a prepared `delta` column now stops in R and in C++; before, it
+  reached the compiled code as `NaN` and was cast to an integer (undefined
+  behavior: rejected with a misleading message on x86-64, silently read as an
+  exact observation on arm64).
+
+## Documentation
+
+* Help pages aligned with Lopes (2023) and with the code: the
+  complete likelihood with the four censoring types (the dissertation's
+  table swaps `delta = 1` and `2`; the package follows its equation), the
+  three parameterizations with their links, mean and variance (`repar = 2`
+  dispersion is `1 / (1 + a + b)`, not a coefficient of variation), the
+  interval directions, the border handling that replaces the dissertation's
+  edge transformation, the residual types, estimation (chain-rule gradient
+  and Hessian) and a "Fit diagnostics" section explaining each warning.
+* `ncuts` is documented as `K`, the maximum score (scale `0..K`, `K + 1`
+  categories); a scale that starts at 1 (Likert 1-5) is shifted to 0-4.
+* New help pages for `summary()`, `confint()` and `anova()` (Wald, LRT and
+  the chi-bar-square mixture); `brsmm()` documents the integration methods,
+  the gradient and the boundary diagnostics.
+* New examples, runnable without `\donttest`: a synthetic NRS-11 study
+  (times x groups), the four `brs_prep()` modes and a Likert item, one
+  simulation per parameterization, random intercept and slope with
+  `anova()`, bootstrap with a factor, cross-validation, marginal effects.
+* Vignettes rewritten where they disagreed with the code: likelihood,
+  directions, parameterizations, diagnostics, residuals (brs-intro); a Monte
+  Carlo study in the dissertation's design (brs-advanced-workflows); ICC,
+  SD/Corr intervals and the chi-bar-square test (brs-mm); marginal effects
+  and score probabilities (brs-analyst-tools). The intro vignette uses a
+  percentile bootstrap instead of BCa, which lowers the build time.
+* README: removed the claims of an analytical gradient, of new
+  methodology (the parameterization is Bayer, 2011) and of exactly normal
+  quantile residuals; `ncuts` wording fixed; references added. The package
+  page attributes the M1/M2/M3 comparison to the dissertation's study.
+* `brs_prep()` accepts a bound or score column that is entirely `NA`
+  (logical in R) as numeric `NA` instead of stopping.
+
 # betaregscale 2.7.4
 
-Resubmission addressing CRAN feedback on vignette build time (Uwe Ligges,
-2026-08-23): *"Please reduce the vignette build timings ... Otherwise we cannot
-afford checking the vignette regularly on CRAN."* No change to the statistical
-methods or to the user-facing API.
+Resubmission that reduces the vignette build time for CRAN. No change to the
+statistical methods or to the user-facing API.
 
 ## Vignette build time
 
@@ -138,8 +516,8 @@ and collects packaging and documentation cleanups for CRAN submission.
 # betaregscale 2.7.1
 
 This is a maintenance release focused on correctness, numerical robustness, and
-performance. It carries the fixes from a deep audit of the C++ backends and the R
-interface. No user-facing API changes.
+performance in the C++ backends and the R interface. No user-facing API
+changes.
 
 ## Bug fixes
 
@@ -237,7 +615,7 @@ interface. No user-facing API changes.
 
 ## Testing
 
-* Added `tests/testthat/test-re-and-autoplot-improvements.R` with 15 new tests covering:
+* Added a new test file with 15 tests covering:
   `.pretty_phi_names()`, `.pretty_re_names()`, `brsmm_re_study()` ICC and VarCorr output,
   `plot.brsmm()` panels 7 and 8, `autoplot.brsmm()` and `autoplot.brs()` title/xlab/ylab,
   theme arg (object and function), `type = "all"`, `...` forwarding.
@@ -272,7 +650,7 @@ interface. No user-facing API changes.
 * Standardized `print.brsmm()` to explicitly display mean, precision, and random-effect coefficient blocks side-by-side, mirroring the verbose visual style of `print.brs()`.
 
 ## Documentation
-* **Complete `@examples` audit**: added runnable `\donttest{}` examples to all ~30 previously undocumented exported functions, including all S3 methods for `brs` and `brsmm` objects (`coef()`, `vcov()`, `logLik()`, `AIC()`, `BIC()`, `nobs()`, `formula()`, `model.matrix()`, `fitted()`, `residuals()`, `confint()`, `predict()`, `print()`, `summary()`, `ranef()`, `anova()`, `plot()`, `autoplot()`).
+* **Examples**: added runnable `\donttest{}` examples to all ~30 previously undocumented exported functions, including all S3 methods for `brs` and `brsmm` objects (`coef()`, `vcov()`, `logLik()`, `AIC()`, `BIC()`, `nobs()`, `formula()`, `model.matrix()`, `fitted()`, `residuals()`, `confint()`, `predict()`, `print()`, `summary()`, `ranef()`, `anova()`, `plot()`, `autoplot()`).
 * **Removed all `set.seed()` calls from examples** across 15+ files (`fit.R`, `brsmm.R`, `bootstrap.R`, `cv.R`, `marginaleffects.R`, `scoreprob.R`, `table.R`, `simulate.R`, `prepare.R`, `autoplot.R`, `autoplot-brsmm.R`, `loglik.R`). All examples now use deterministic toy datasets.
 * **No `\dontrun{}` anywhere**: all examples are either direct or wrapped in `\donttest{}` as appropriate.
 * **Ferrari & Cribari-Neto (2004) DOI** (`10.1080/0266476042000214501`) added to every occurrence of that reference across `betaregscale-package.R`, `brsmm.R`, `methods.R`, `anova-methods.R`, and `brsmm-random-effects-study.R`.
@@ -286,7 +664,7 @@ interface. No user-facing API changes.
 ---
 
 # betaregscale 2.6.7
-## CRAN resubmission (Konstanze Lauseker review, 20 Feb 2026)
+## CRAN resubmission
 
 ### Bug fixes and CRAN policy compliance
 
@@ -300,7 +678,7 @@ interface. No user-facing API changes.
 
 # betaregscale 2.6.6
 
-## CRAN resubmission (Uwe Ligges review, 18 Feb 2026)
+## CRAN resubmission
 
 * DESCRIPTION: function names in Title/Description now use parentheses (e.g. `logLik()`, `coef()`) per CRAN policy.
 * URL updated to GitHub repository (https://github.com/evandeilton/betaregscale) while pkgdown site is deployed.

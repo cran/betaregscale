@@ -7,13 +7,17 @@
 brs_fit_fixed(
   formula,
   data,
-  link = "logit",
-  link_phi = "logit",
-  ncuts = 100L,
-  lim = 0.5,
-  hessian_method = c("numDeriv", "optim"),
+  link = NULL,
+  link_phi = NULL,
+  ncuts = NULL,
+  lim = NULL,
+  hessian_method = c("cpp", "numDeriv", "optim"),
   repar = 2L,
-  method = c("BFGS", "L-BFGS-B")
+  method = c("BFGS", "L-BFGS-B"),
+  interval = NULL,
+  start = NULL,
+  control = list(),
+  cutpoints = c("fixed", "boundary")
 )
 }
 \arguments{
@@ -21,23 +25,59 @@ brs_fit_fixed(
 
 \item{data}{Data frame.}
 
-\item{link}{Mean link function (default \code{"logit"}).}
+\item{link}{Link for the first parameter (the mean under
+\code{repar = 1, 2}; the shape \eqn{p} under \code{repar = 0}).
+\code{NULL} (default) selects the link implied by \code{repar}:
+\code{"logit"} for \code{repar = 1, 2}, \code{"log"} for
+\code{repar = 0}. See the 'Reparameterizations and links' section of
+\code{\link{brs}} for the admissible values.}
 
-\item{link_phi}{Dispersion link function (default \code{"logit"}).}
+\item{link_phi}{Link for the second parameter. \code{NULL} (default)
+selects \code{"logit"} for \code{repar = 2} (dispersion on
+\eqn{(0, 1)}) and \code{"log"} for \code{repar = 0, 1} (positive
+shape/precision).}
 
-\item{ncuts}{Number of scale categories (default 100).}
+\item{ncuts}{Integer \eqn{K}, the maximum score: the scale is
+\eqn{0, 1, \ldots, K} (\eqn{K + 1} categories). \code{NULL} (default) uses the
+value stored by \code{\link{brs_prep}} in \code{attr(data, "ncuts")},
+or 100 when \code{data} was not prepared. A value that differs from
+the stored one is ignored with a warning (the endpoints were built
+with the stored value).}
 
-\item{lim}{Uncertainty half-width (default 0.5).}
+\item{lim}{Half-width of the score cell in \eqn{(0, 0.5]}
+(\code{interval = "mid"} only). \code{NULL} (default) uses
+\code{attr(data, "lim")} from \code{\link{brs_prep}}, or 0.5; same
+rule as \code{ncuts}. Values below 0.5 warn (partial coarsening).}
 
-\item{hessian_method}{Character: \code{"numDeriv"} (default) or
-\code{"optim"}.  With \code{"numDeriv"} the Hessian is computed
-after convergence using \code{\link[numDeriv]{hessian}}, which is
-typically more accurate than the built-in optim Hessian.}
+\item{hessian_method}{Character: \code{"cpp"} (default),
+\code{"numDeriv"} or \code{"optim"}. \code{"cpp"} uses the compiled
+chain-rule Hessian (per-observation second derivatives in the linear
+predictors); \code{"numDeriv"} differentiates the log-likelihood with
+\code{\link[numDeriv]{hessian}}; \code{"optim"} keeps the optimizer's
+own approximation.}
 
-\item{repar}{Reparameterization scheme (default 2).}
+\item{repar}{Reparameterization scheme (default 2); see
+\code{\link{brs_repar}}.}
 
 \item{method}{Optimization method: \code{"BFGS"} (default) or
 \code{"L-BFGS-B"}.}
+
+\item{interval}{Direction of the uncertainty interval, \code{"mid"},
+\code{"right"} or \code{"left"} (see \code{\link{brs_check}}).
+\code{NULL} (default) uses \code{attr(data, "interval")} from
+\code{\link{brs_prep}}, or \code{"mid"}; same rule as \code{ncuts}.}
+
+\item{start}{Optional numeric vector of starting values (mean
+coefficients, then dispersion coefficients). \code{NULL} (default) uses
+\code{compute_start()}. Refits (bootstrap, jackknife) pass the parent
+estimate here.}
+
+\item{control}{Control list for \code{\link[stats]{optim}}; its entries
+are merged into the default \code{list(maxit = 5000L)}.}
+
+\item{cutpoints}{\code{"fixed"} (default) keeps the cutpoints of the
+interval map; \code{"boundary"} also estimates the two boundary
+cutpoints (see the section 'Boundary cutpoints' of \code{\link{brs}}).}
 }
 \value{
 An object of class \code{"brs"}.
@@ -68,7 +108,7 @@ print(fit)
 \references{
 Lopes, J. E. (2023). \emph{Modelos de regressao beta para dados de escala}.
 Master's dissertation, Universidade Federal do Parana, Curitiba.
-URI: https://hdl.handle.net/1884/86624.
+URI: https://acervodigital.ufpr.br/xmlui/handle/1884/86624.
 
 Hawker, G. A., Mian, S., Kendzerska, T., and French, M. (2011).
 Measures of adult pain: Visual Analog Scale for Pain (VAS Pain),

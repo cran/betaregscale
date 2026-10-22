@@ -9,12 +9,16 @@
 #' mean or precision submodel of a fitted \code{"brs"} object.
 #'
 #' @details
-#' AMEs are computed by finite differences on predictions:
+#' AMEs for a numeric covariate are computed by a central difference on
+#' predictions, with the step size scaled by the covariate's standard
+#' deviation:
 #' \deqn{
 #' \mathrm{AME}_j = \frac{1}{n}\sum_{i=1}^{n}
-#' \frac{\hat{g}_i(x_{ij} + h) - \hat{g}_i(x_{ij})}{h},
+#' \frac{\hat{g}_i(x_{ij} + h_j) - \hat{g}_i(x_{ij} - h_j)}{2 h_j},
+#' \qquad h_j = h \cdot \max(\mathrm{sd}(x_{\cdot j}), 1),
 #' }
-#' where \eqn{\hat{g}_i} is the selected prediction scale.
+#' where \eqn{\hat{g}_i} is the selected prediction scale and \code{h} is
+#' the (small) base step supplied by the caller.
 #'
 #' For binary covariates coded as \code{0/1}, the effect is computed as the
 #' average discrete difference \eqn{\hat{g}(x_j=1)-\hat{g}(x_j=0)}.
@@ -30,10 +34,13 @@
 #'   \code{"response"} (default) or \code{"link"}.
 #' @param variables Optional character vector of covariate names.
 #'   Defaults to all numeric covariates in the selected submodel.
-#' @param h Finite-difference step for non-binary numeric covariates.
-#' @param interval Logical; compute interval estimates via simulation.
-#' @param level Confidence level for interval estimates.
-#' @param n_sim Number of parameter draws when \code{interval = TRUE}.
+#' @param h Base finite-difference step for non-binary numeric covariates
+#'   (default \code{1e-5}); the step used is \code{h * max(sd(x), 1)}.
+#' @param interval Logical; compute interval estimates via simulation
+#'   (default \code{TRUE}).
+#' @param level Confidence level for interval estimates (default 0.95).
+#' @param n_sim Number of parameter draws when \code{interval = TRUE}
+#'   (default 400; at least 50).
 #' @param keep_draws Logical; if \code{TRUE} and \code{interval = TRUE},
 #'   stores AME simulation draws in attribute \code{"ame_draws"}.
 #'
@@ -46,7 +53,7 @@
 #' @references
 #' Lopes, J. E. (2023). \emph{Modelos de regressao beta para dados de escala}.
 #' Master's dissertation, Universidade Federal do Parana, Curitiba.
-#' URI: https://hdl.handle.net/1884/86624.
+#' URI: https://acervodigital.ufpr.br/xmlui/handle/1884/86624.
 #'
 #' Hawker, G. A., Mian, S., Kendzerska, T., and French, M. (2011).
 #' Measures of adult pain: Visual Analog Scale for Pain (VAS Pain),
@@ -65,19 +72,24 @@
 #' \doi{10.1016/j.jpainsymman.2010.08.016}
 #'
 #' @examples
-#' \donttest{
-#' dat <- data.frame(
-#'   y = c(
-#'     0, 5, 20, 50, 75, 90, 100, 30, 60, 45,
-#'     10, 40, 55, 70, 85, 25, 35, 65, 80, 15
-#'   ),
-#'   x1 = rep(c(1, 2), 10),
-#'   x2 = rep(c(0, 0, 1, 1), 5)
-#' )
-#' prep <- brs_prep(dat, ncuts = 100)
-#' fit <- brs(y ~ x1, data = prep)
-#' brs_marginaleffects(fit, model = "mean", type = "response")
-#' }
+#' # Synthetic NRS-11 scores with a 0/1 time dummy and a numeric covariate (age)
+#' set.seed(3)
+#' nrs <- data.frame(t12 = rep(0:1, each = 60), age = round(rnorm(120, 40, 12)))
+#' shp <- brs_repar(mu = plogis(-1.3 + 0.75 * nrs$t12 + 0.03 * (nrs$age - 40)),
+#'                  phi = 0.3, repar = 2)
+#' nrs$y <- round(10 * rbeta(nrow(nrs), shp$shape1, shp$shape2))
+#' fit <- brs(y ~ t12 + age, data = nrs, ncuts = 10)
+#'
+#' # Average marginal effects on E[Y] (0/1 dummy: discrete change; age: slope),
+#' # with intervals from 50 draws of the estimates (use n_sim >= 400 in practice)
+#' set.seed(6)
+#' brs_marginaleffects(fit, n_sim = 50)
+#'
+#' # On the 0-10 score scale (mid cells): multiply by K = 10
+#' set.seed(6)
+#' ame <- brs_marginaleffects(fit, n_sim = 50)
+#' transform(ame[, c("variable", "ame", "ci.lower", "ci.upper")],
+#'           ame = 10 * ame, ci.lower = 10 * ci.lower, ci.upper = 10 * ci.upper)
 #'
 #' @rdname brs_marginaleffects
 #' @export
@@ -115,7 +127,9 @@ brs_marginaleffects <- function(object,
     stop("'newdata' must be a data.frame.", call. = FALSE)
   }
 
-  if (identical(model, "precision") && object$q <= 1L) {
+  # By terms, not q: `| 0 + z` has q = 1 but a covariate
+  if (identical(model, "precision") &&
+      length(.brs_me_model_vars(object, "precision")) == 0L) {
     return(data.frame(
       variable = character(0),
       ame = numeric(0),
@@ -184,6 +198,12 @@ brs_marginaleffects <- function(object,
   }
 
   draws <- NULL
+  if (interval && anyNA(V)) {
+    # NA variances (see fit$diagnostics): no simulation interval
+    warning("The variance matrix has NA entries: intervals are not computed.",
+            call. = FALSE)
+    interval <- FALSE
+  }
   if (interval) {
     draws <- .brs_me_rmvnorm(n = n_sim, mu = par_hat, sigma = V)
   }
@@ -268,36 +288,45 @@ brs_marginaleffects <- function(object,
 #' @keywords internal
 .brs_me_predict <- function(object, data, par, model, type) {
   mt_mu <- stats::delete.response(object$terms$mean)
-  mf_mu <- stats::model.frame(mt_mu, data = data)
+  mf_mu <- stats::model.frame(mt_mu, data = data, xlev = object$xlevels$mean)
   X <- stats::model.matrix(mt_mu, mf_mu)
 
   beta <- par[seq_len(object$p)]
   eta_mu <- as.numeric(X %*% beta)
-  mu <- apply_inv_link(eta_mu, object$link)
+  mu <- .clamp_mu_by_repar(apply_inv_link(eta_mu, object$link), object$repar)
 
-  if (object$q > 1L && !is.null(object$terms$precision)) {
-    mf_z <- stats::model.frame(object$terms$precision, data = data)
+  # Variable-dispersion fits carry precision terms (also `| 0 + z`, q = 1)
+  if (!is.null(object$terms$precision)) {
+    mf_z <- stats::model.frame(object$terms$precision, data = data,
+                               xlev = object$xlevels$precision)
     Z <- stats::model.matrix(object$terms$precision, mf_z)
     zeta <- par[object$p + seq_len(object$q)]
     eta_phi <- as.numeric(Z %*% zeta)
   } else {
     eta_phi <- rep(par[object$p + 1L], length(mu))
   }
-  phi <- apply_inv_link(eta_phi, object$link_phi)
+  # Same clamp as predict.brs and the compiled likelihood.
+  phi <- .clamp_phi_by_repar(apply_inv_link(eta_phi, object$link_phi), object$repar)
 
   if (identical(model, "mean")) {
-    return(if (identical(type, "response")) mu else eta_mu)
+    # response scale = E[Y] (p / (p + q) under repar 0)
+    return(if (identical(type, "response")) .brs_mean(mu, phi, object$repar) else eta_mu)
   }
   if (identical(type, "response")) phi else eta_phi
 }
 
 #' @keywords internal
 .brs_me_rmvnorm <- function(n, mu, sigma) {
+  # Cholesky factor: continuous in sigma, so the draws (same seed) do not jump
+  # when sigma moves slightly (eigenvector signs could flip). Eigen only if
+  # sigma is not positive definite (negative eigenvalues set to 0).
   p <- length(mu)
   sigma <- (sigma + t(sigma)) / 2
-  ee <- eigen(sigma, symmetric = TRUE)
-  vals <- pmax(ee$values, 0)
-  A <- diag(sqrt(vals), nrow = p) %*% t(ee$vectors)
+  A <- tryCatch(chol(sigma), error = function(e) NULL)
+  if (is.null(A)) {
+    ee <- eigen(sigma, symmetric = TRUE)
+    A <- diag(sqrt(pmax(ee$values, 0)), nrow = p) %*% t(ee$vectors)
+  }
   Z <- matrix(stats::rnorm(n * p), nrow = n, ncol = p)
   sweep(Z %*% A, 2L, mu, FUN = "+")
 }

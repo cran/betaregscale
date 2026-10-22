@@ -31,13 +31,16 @@ used in fitting.}
 \item{variables}{Optional character vector of covariate names.
 Defaults to all numeric covariates in the selected submodel.}
 
-\item{h}{Finite-difference step for non-binary numeric covariates.}
+\item{h}{Base finite-difference step for non-binary numeric covariates
+(default \code{1e-5}); the step used is \code{h * max(sd(x), 1)}.}
 
-\item{interval}{Logical; compute interval estimates via simulation.}
+\item{interval}{Logical; compute interval estimates via simulation
+(default \code{TRUE}).}
 
-\item{level}{Confidence level for interval estimates.}
+\item{level}{Confidence level for interval estimates (default 0.95).}
 
-\item{n_sim}{Number of parameter draws when \code{interval = TRUE}.}
+\item{n_sim}{Number of parameter draws when \code{interval = TRUE}
+(default 400; at least 50).}
 
 \item{keep_draws}{Logical; if \code{TRUE} and \code{interval = TRUE},
 stores AME simulation draws in attribute \code{"ame_draws"}.}
@@ -54,12 +57,16 @@ Computes average marginal effects (AME) for numeric covariates in the
 mean or precision submodel of a fitted \code{"brs"} object.
 }
 \details{
-AMEs are computed by finite differences on predictions:
+AMEs for a numeric covariate are computed by a central difference on
+predictions, with the step size scaled by the covariate's standard
+deviation:
 \deqn{
 \mathrm{AME}_j = \frac{1}{n}\sum_{i=1}^{n}
-\frac{\hat{g}_i(x_{ij} + h) - \hat{g}_i(x_{ij})}{h},
+\frac{\hat{g}_i(x_{ij} + h_j) - \hat{g}_i(x_{ij} - h_j)}{2 h_j},
+\qquad h_j = h \cdot \max(\mathrm{sd}(x_{\cdot j}), 1),
 }
-where \eqn{\hat{g}_i} is the selected prediction scale.
+where \eqn{\hat{g}_i} is the selected prediction scale and \code{h} is
+the (small) base step supplied by the caller.
 
 For binary covariates coded as \code{0/1}, the effect is computed as the
 average discrete difference \eqn{\hat{g}(x_j=1)-\hat{g}(x_j=0)}.
@@ -68,25 +75,30 @@ If \code{interval = TRUE}, uncertainty is approximated by asymptotic
 parameter simulation from \eqn{\mathcal{N}(\hat{\theta}, \hat{V})}.
 }
 \examples{
-\donttest{
-dat <- data.frame(
-  y = c(
-    0, 5, 20, 50, 75, 90, 100, 30, 60, 45,
-    10, 40, 55, 70, 85, 25, 35, 65, 80, 15
-  ),
-  x1 = rep(c(1, 2), 10),
-  x2 = rep(c(0, 0, 1, 1), 5)
-)
-prep <- brs_prep(dat, ncuts = 100)
-fit <- brs(y ~ x1, data = prep)
-brs_marginaleffects(fit, model = "mean", type = "response")
-}
+# Synthetic NRS-11 scores with a 0/1 time dummy and a numeric covariate (age)
+set.seed(3)
+nrs <- data.frame(t12 = rep(0:1, each = 60), age = round(rnorm(120, 40, 12)))
+shp <- brs_repar(mu = plogis(-1.3 + 0.75 * nrs$t12 + 0.03 * (nrs$age - 40)),
+                 phi = 0.3, repar = 2)
+nrs$y <- round(10 * rbeta(nrow(nrs), shp$shape1, shp$shape2))
+fit <- brs(y ~ t12 + age, data = nrs, ncuts = 10)
+
+# Average marginal effects on E[Y] (0/1 dummy: discrete change; age: slope),
+# with intervals from 50 draws of the estimates (use n_sim >= 400 in practice)
+set.seed(6)
+brs_marginaleffects(fit, n_sim = 50)
+
+# On the 0-10 score scale (mid cells): multiply by K = 10
+set.seed(6)
+ame <- brs_marginaleffects(fit, n_sim = 50)
+transform(ame[, c("variable", "ame", "ci.lower", "ci.upper")],
+          ame = 10 * ame, ci.lower = 10 * ci.lower, ci.upper = 10 * ci.upper)
 
 }
 \references{
 Lopes, J. E. (2023). \emph{Modelos de regressao beta para dados de escala}.
 Master's dissertation, Universidade Federal do Parana, Curitiba.
-URI: https://hdl.handle.net/1884/86624.
+URI: https://acervodigital.ufpr.br/xmlui/handle/1884/86624.
 
 Hawker, G. A., Mian, S., Kendzerska, T., and French, M. (2011).
 Measures of adult pain: Visual Analog Scale for Pain (VAS Pain),

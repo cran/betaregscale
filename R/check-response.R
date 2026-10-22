@@ -1,208 +1,317 @@
 # ============================================================================ #
-# Response checking, interval construction, and censoring classification
-#
-# Implements the scale-to-unit interval transformation for interval-censored
-# beta modeling. Each observation is classified into
-# one of four censoring types following the complete likelihood framework
-# of Equation 2.24:
-#
-#   delta = 0 : uncensored (exact)   -- contribution f(y_i | theta)
-#   delta = 1 : left-censored        -- contribution F(u_i | theta)
-#   delta = 2 : right-censored       -- contribution 1 - F(l_i | theta)
-#   delta = 3 : interval-censored    -- contribution F(u_i | theta) - F(l_i | theta)
-#
-# Interval-censored observations use midpoint intervals centered on the
-# observed scale value (Section 2.7, Figure 4).
-#
-# ENDPOINT RULES (complete reference table)
-# -----------------------------------------
-# Let K = ncuts, eps = 1e-5, h = lim (half-width, default 0.5).
-#
-# delta | condition   | left (l_i)         | right (u_i)       | yt
-# ------+-------------+--------------------+-------------------+-------
-#   0   | y in (0,1)  | y                  | y                 | y
-#   0   | y on scale  | y / K              | y / K             | y / K
-#   1   | y == 0      | eps                | h / K             | eps
-#   1   | y != 0      | eps                | (y + h) / K       | y / K
-#   2   | y == K      | (K - h) / K        | 1 - eps           | 1 - eps
-#   2   | y != K      | (y - h) / K        | 1 - eps           | y / K
-#   3   |             | (y - h) / K        | (y + h) / K       | y / K
-#
-# All final endpoints are clamped to [eps, 1 - eps].
-#
-# The distinction between "y == 0" and "y != 0" for delta = 1 (and
-# analogously "y == K" vs "y != K" for delta = 2) is critical:
-#
-#   - When delta is inferred automatically (delta = NULL), y == 0 always
-#     maps to delta = 1 and y == K always maps to delta = 2.  So the
-#     boundary formulas are the only ones used.
-#
-#   - When delta is forced by the user (delta vector supplied), a
-#     non-boundary observation (e.g., y = 50) can receive delta = 1 or
-#     delta = 2.  In this case the endpoint formulas use the actual y
-#     value to produce observation-specific bounds that preserve
-#     covariate-driven variation.  Without this, forcing delta = 1 on
-#     all observations would give every observation the same fixed
-#     endpoint pair (eps, h/K), destroying all information about the
-#     covariates and making regression impossible.
+# Response checking: score -> cell on (0, 1) -> censoring type (delta).
+# Cells from .brs_cell(): mid [s - lim, s + lim] / K, right/left [s, s + 1] / (K + 1).
+# delta from the score: 0 -> 1, K -> 2, else 3; values in (0, 1) -> 0 (exact).
 # ============================================================================ #
 
-#' Transform and validate a scale-derived response variable
+# Admissible interval directions (first = default).
+.brs_intervals <- c("mid", "right", "left")
+
+#' Cell of a score on (0, 1) for the chosen interval direction
+#' @param s Numeric vector of scores.
+#' @param K Integer: the maximum score (\code{ncuts}).
+#' @param lim Half-width, used by \code{"mid"} only.
+#' @param interval One of \code{"mid"}, \code{"right"}, \code{"left"}.
+#' @return \code{list(left, right, mid)} on the (0, 1) scale (unclamped).
+#' @keywords internal
+#' @noRd
+.brs_cell <- function(s, K, lim = 0.5, interval = "mid") {
+  s <- as.numeric(s)
+  if (identical(interval, "mid")) {
+    return(list(left = (s - lim) / K, right = (s + lim) / K, mid = s / K))
+  }
+  # right and left share the K + 1 equal cells that partition [0, 1]
+  list(left = s / (K + 1), right = (s + 1) / (K + 1), mid = (s + 0.5) / (K + 1))
+}
+
+#' Score implied by a value on (0, 1): the inverse of the cell mapping
+#' @keywords internal
+#' @noRd
+.brs_score_from_unit <- function(y, K, interval = "mid") {
+  # mid: nearest score (cells centered on s); right/left: floor over K + 1 cells
+  s <- if (identical(interval, "mid")) round(y * K) else floor(y * (K + 1))
+  pmin(pmax(s, 0), K)
+}
+
+#' Latent continuous score for a mean y* on (0, 1)
+#' @keywords internal
+#' @noRd
+.brs_latent_score <- function(ey, K, interval = "mid") {
+  # left reads the same cell as right one unit lower ([s - 1, s] vs [s, s + 1])
+  switch(interval,
+    mid = K * ey,
+    right = (K + 1) * ey,
+    left = (K + 1) * ey - 1
+  )
+}
+
+#' Value on (0, 1) of a latent score: the inverse of .brs_latent_score()
+#' @keywords internal
+#' @noRd
+.brs_unit_from_latent <- function(L, K, interval = "mid") {
+  # Analyst endpoints (brs_prep Modes 3/4) live on this latent scale
+  switch(interval,
+    mid = L / K,
+    right = L / (K + 1),
+    left = (L + 1) / (K + 1)
+  )
+}
+
+#' Admissible range of analyst bounds on the latent score scale
+#' @keywords internal
+#' @noRd
+.brs_latent_range <- function(K, interval = "mid") {
+  # The extent of the cells of scores 0..K: [-0.5, K + 0.5], [0, K + 1], [-1, K]
+  switch(interval,
+    mid = c(-0.5, K + 0.5),
+    right = c(0, K + 1),
+    left = c(-1, K)
+  )
+}
+
+#' Interval direction stored in a fit ("mid" for objects without the field)
+#' @keywords internal
+#' @noRd
+.brs_interval_of <- function(object) {
+  # Fits created before `interval` existed used the mid cells
+  iv <- object$interval
+  if (is.null(iv)) "mid" else iv
+}
+
+#' Validate `lim` against the interval direction
+#' @param warn Emit the two advisory warnings (FALSE when brs_prep() did).
+#' @param generator Add the brs_sim() sentence to the lim < 0.5 warning.
+#' @keywords internal
+#' @noRd
+.brs_lim_check <- function(lim, interval = "mid", warn = TRUE, generator = FALSE) {
+  # lim is a half-width: 0.5 makes adjacent cells touch, more would overlap;
+  # values within rounding error of 0.5 (e.g. 0.7 - 0.2) count as 0.5
+  tol <- sqrt(.Machine$double.eps)
+  if (!is.numeric(lim) || length(lim) != 1L || !is.finite(lim) ||
+    lim <= 0 || lim > 0.5 + tol) {
+    stop("`lim` must be a number in (0, 0.5] (half-width of a score cell).",
+      call. = FALSE
+    )
+  }
+  if (!warn) {
+    return(invisible(lim))
+  }
+  if (identical(interval, "mid") && lim < 0.5 - tol) {
+    .brs_lim_warning(
+      "`lim = ", format(lim, digits = 15), "` < 0.5: the cells cover only ",
+      format(2 * lim, digits = 15),
+      " of each score unit, so the coarsening is partial and score ",
+      "probabilities do not sum to 1.",
+      if (generator) {
+        " brs_sim() rounds to the nearest score, which matches the likelihood only for lim = 0.5."
+      } else {
+        ""
+      }
+    )
+  }
+  if (!identical(interval, "mid") && abs(lim - 0.5) > tol) {
+    .brs_lim_warning(
+      "`lim` is ignored for interval = \"", interval,
+      "\" (cells are [s, s + 1] / (K + 1))."
+    )
+  }
+  invisible(lim)
+}
+
+# One warning when (0, 1) values and values >= 1 are mixed (ambiguous input).
+.brs_warn_mixed_unit <- function(y) {
+  if (any(y > 0 & y < 1, na.rm = TRUE) && any(y >= 1, na.rm = TRUE)) {
+    .brs_advisory(paste0(
+      "The response mixes values in (0, 1) with values >= 1: values in (0, 1) ",
+      "are taken as exact (delta = 0), the others as scores on 0..ncuts. ",
+      "Rescale the data if the (0, 1) values are scores (half-point scores: ",
+      "use y * 2 and ncuts * 2)."
+    ), class = "brs_mixed_advisory")
+  }
+  invisible(NULL)
+}
+
+# Advisory lim warning with its own class, so internal refits can muffle it.
+.brs_lim_warning <- function(...) {
+  warning(structure(
+    class = c("brs_lim_advisory", "brs_advisory", "warning", "condition"),
+    list(message = paste0(...), call = NULL)
+  ))
+}
+
+# Evaluate `expr` without the advisory lim warnings (internal refits: the
+# parent call already warned once).
+.brs_quiet_lim <- function(expr) {
+  withCallingHandlers(expr, brs_lim_advisory = function(w) {
+    invokeRestart("muffleWarning")
+  })
+}
+
+# Stop on delta = 3 intervals of zero width after the 1e-5 clamp: a cell
+# squeezed by the clamp (positive raw width) or an empty interval (left == right).
+.brs_stop_zero_width <- function(zero, raw_width, score_based) {
+  if (!any(zero, na.rm = TRUE)) {
+    return(invisible(NULL))
+  }
+  squeezed <- which(zero & raw_width > 0)
+  if (length(squeezed) > 0L && any(score_based[squeezed])) {
+    stop(
+      "`ncuts` too large (or `lim` too small): cells narrower than the 1e-5 ",
+      "border clamp near 0 or 1 (observation(s) ",
+      paste(squeezed[score_based[squeezed]], collapse = ", "), ").",
+      call. = FALSE
+    )
+  }
+  if (length(squeezed) > 0L) {
+    stop(
+      "Observation(s) ", paste(squeezed, collapse = ", "),
+      ": interval inside the 1e-5 border clamp near 0 or 1 (zero width after ",
+      "clamping).",
+      call. = FALSE
+    )
+  }
+  stop(
+    "Observation(s) ", paste(which(zero), collapse = ", "),
+    ": delta = 3 with left >= right (zero-probability interval). ",
+    "Use delta = 0 for an exact value.",
+    call. = FALSE
+  )
+}
+
+#' Map scale scores to intervals on (0, 1) and censoring types
 #'
 #' @description
-#' Takes a discrete (or continuous) response on the scale
-#' \eqn{0, 1, \ldots, K} (where \eqn{K =} \code{ncuts}) and converts
-#' it to a pair of interval endpoints on the open unit interval
-#' \eqn{(0, 1)}.  Each observation is classified into one of four
-#' censoring types following the complete likelihood used in this package:
+#' Maps a score on \eqn{\{0, 1, \ldots, K\}} (\eqn{K =} \code{ncuts}, the
+#' maximum score; \eqn{K + 1} categories) to a cell \eqn{[l_s, u_s]} of
+#' \eqn{(0, 1)} and to a censoring type \eqn{\delta} of the complete
+#' likelihood (Lopes, 2023, eq. \code{eqn_verossimilhanca_geral}; see
+#' \code{\link{brs}}): \eqn{\delta = 0} density \eqn{f(y)},
+#' \eqn{\delta = 1} \eqn{F(u)}, \eqn{\delta = 2} \eqn{1 - F(l)},
+#' \eqn{\delta = 3} \eqn{F(u) - F(l)}. A value in \eqn{(0, 1)} is exact
+#' (\eqn{\delta = 0}), observation by observation. A scale that starts at 1
+#' (e.g. a Likert item 1--5) must be shifted to start at 0 (0--4,
+#' \code{ncuts = 4}): its lowest category is then the left-censored border.
 #'
-#' \describe{
-#'   \item{\eqn{\delta = 0}}{Uncensored (exact): the observation is a
-#'     continuous value already in \eqn{(0, 1)}.  The likelihood
-#'     contribution is the density \eqn{f(y_i | \theta)}.
-#'     Endpoints: \eqn{l_i = u_i = y_i} (or \eqn{y_i / K} when on
-#'     the scale).}
-#'   \item{\eqn{\delta = 1}}{Left-censored: the latent value is below
-#'     some upper bound \eqn{u_i}.  The contribution is
-#'     \eqn{F(u_i | \theta)}.
-#'     When the observation is at the scale minimum (\eqn{y = 0}),
-#'     the upper bound is \eqn{u_i = \mathrm{lim} / K}.
-#'     When the user forces \eqn{\delta = 1} on a non-boundary
-#'     observation (\eqn{y \neq 0}), the upper bound is
-#'     \eqn{u_i = (y + \mathrm{lim}) / K}, preserving observation-
-#'     specific variation.  In both cases \eqn{l_i = \epsilon}.}
-#'   \item{\eqn{\delta = 2}}{Right-censored: the latent value is above
-#'     some lower bound \eqn{l_i}.  The contribution is
-#'     \eqn{1 - F(l_i | \theta)}.
-#'     When the observation is at the scale maximum (\eqn{y = K}),
-#'     the lower bound is \eqn{l_i = (K - \mathrm{lim}) / K}.
-#'     When the user forces \eqn{\delta = 2} on a non-boundary
-#'     observation (\eqn{y \neq K}), the lower bound is
-#'     \eqn{l_i = (y - \mathrm{lim}) / K}, preserving observation-
-#'     specific variation.  In both cases \eqn{u_i = 1 - \epsilon}.}
-#'   \item{\eqn{\delta = 3}}{Interval-censored: the standard case for
-#'     scale data.  The contribution is
-#'     \eqn{F(u_i | \theta) - F(l_i | \theta)} with midpoint interval
-#'     endpoints \eqn{[(y - \mathrm{lim})/K,\; (y + \mathrm{lim})/K]}.}
+#' @section Interval direction:
+#' \code{interval} is the direction of the uncertainty interval around the
+#' score (Lopes, 2023, "Mapeamento de intervalos para beta":
+#' \eqn{m = [s - 0.5, s + 0.5]}, \eqn{r = [s, s + 1]}, \eqn{l = [s - 1, s]}).
+#' \tabular{lll}{
+#'   \code{interval} \tab cell of score \eqn{s} \tab latent score of
+#'     \eqn{y^* \in (0, 1)} \cr
+#'   \code{"mid"} \tab \eqn{[s - \mathrm{lim}, s + \mathrm{lim}]/K}
+#'     \tab \eqn{K y^*} \cr
+#'   \code{"right"} \tab \eqn{[s, s + 1]/(K + 1)} \tab \eqn{(K + 1) y^*} \cr
+#'   \code{"left"} \tab \eqn{[s, s + 1]/(K + 1)} \tab \eqn{(K + 1) y^* - 1}
 #' }
+#' The latent score is the back-transformation used by
+#' \code{predict(type = "score")}: it lies in \eqn{[s - 0.5, s + 0.5]},
+#' \eqn{[s, s + 1]} or \eqn{[s - 1, s]} when \eqn{y^*} is in the cell of
+#' \eqn{s}. The \eqn{K + 1} cells of \code{"right"} and \code{"left"} are
+#' equal and partition \eqn{[0, 1]}. This is a package choice that differs
+#' from the dissertation, which divides \eqn{r} and \eqn{l} by \eqn{K}; there
+#' the two directions differ by \eqn{1/K} and chapter 4 reports opposite
+#' intercept biases for them, while here they give the same likelihood and
+#' the same coefficients. The three directions are different coarsening
+#' models of the same scores. With \code{lim = 0.5} each one gives a
+#' probability mass function over \eqn{0, \ldots, K}, so their
+#' log-likelihoods, AIC and BIC are comparable; the models are not nested, so
+#' \code{\link{anova.brs}} refuses a likelihood-ratio test between them.
+#' \code{lim} applies to \code{"mid"} only.
+#'
+#' @section Scale change and borders:
+#' Lopes (2023, "Mudanca de escala intervalar") rescales scores by the range
+#' and handles the edge effect either with the transformation
+#' \eqn{y^* = \{y(n - 1)/R + 1/2\}/n} (Smithson and Verkuilen, 2006), which
+#' depends on the sample size \eqn{n} and the observed range \eqn{R}, or by
+#' moving 0 and 1 inwards by \eqn{\zeta = 10^{-4}}. The package does neither:
+#' each score is coarsened into its cell, using the scale maximum \eqn{K}
+#' rather than the observed range; the border scores 0 and \eqn{K} become
+#' left- and right-censored observations with contributions \eqn{F(u_0)} and
+#' \eqn{1 - F(l_K)}; and the endpoints are clamped to
+#' \eqn{[\epsilon, 1 - \epsilon]}, \eqn{\epsilon = 10^{-5}}, only as a
+#' numerical guard. The border cells therefore keep their full probability,
+#' no data are moved towards 1/2, and the fit does not depend on \eqn{n}.
+#' The clamp does not enter the border contributions (\eqn{F(u_0)} ignores
+#' \eqn{l_0}, \eqn{1 - F(l_K)} ignores \eqn{u_K}); it matters only for exact
+#' values and for extreme user-supplied intervals.
+#'
+#' The censoring type is derived from the score, before any clamping:
+#' \eqn{s = 0 \to \delta = 1}, \eqn{s = K \to \delta = 2}, otherwise
+#' \eqn{\delta = 3}.
 #'
 #' @details
-#' \strong{Automatic classification} (\code{delta = NULL}):
-#'
-#' If the entire input vector is already in \eqn{(0, 1)} (i.e., all
-#' values satisfy \eqn{0 < y < 1}), all observations are treated as
-#' uncensored (\eqn{\delta = 0}).
-#'
-#' Otherwise, for scale (integer) data:
-#' \itemize{
-#'   \item \eqn{y = 0}: left-censored (\eqn{\delta = 1}).
-#'   \item \eqn{y = K}: right-censored (\eqn{\delta = 2}).
-#'   \item \eqn{0 < y < K}: interval-censored (\eqn{\delta = 3}).
+#' With \code{delta = NULL}, each value in \eqn{(0, 1)} is exact and each
+#' other value is a score with its cell and the type above; this is the rule
+#' of \code{\link{brs_prep}} too. Input that mixes values in \eqn{(0, 1)}
+#' with values \eqn{\ge 1} is ambiguous (proportions next to scores, or
+#' rescaled scores) and gives one warning; rescale it if the values in
+#' \eqn{(0, 1)} are meant as scores (half-point scores 0, 0.5, 1, ...: use
+#' \code{y * 2} and \code{ncuts * 2}). A user-supplied \code{delta} (the
+#' mechanism \code{\link{brs_sim}} uses in Monte Carlo studies) forces the
+#' type per observation and keeps the cell endpoints of the score:
+#' \tabular{lll}{
+#'   \eqn{\delta} \tab \eqn{l_i} \tab \eqn{u_i} \cr
+#'   0 \tab cell center (or \eqn{y} when in \eqn{(0, 1)}) \tab same \cr
+#'   1 \tab \eqn{\epsilon} \tab \eqn{u_s} \cr
+#'   2 \tab \eqn{l_s} \tab \eqn{1 - \epsilon} \cr
+#'   3 \tab \eqn{l_s} \tab \eqn{u_s}
 #' }
+#' A forced \eqn{\delta = 1} or 2 uses the cell of the observed score as the
+#' censoring threshold, so the threshold depends on \eqn{Y}: applied to every
+#' observation this is informative censoring and the likelihood has no finite
+#' maximum (\code{\link{brs_sim}} warns).
+#' Under \code{"mid"} with \code{lim = 0.5}: \eqn{u_0 = 0.5/K},
+#' \eqn{l_K = (K - 0.5)/K} and \eqn{[l_s, u_s] = [(s - 0.5)/K, (s + 0.5)/K]}.
+#' Scores outside \eqn{[0, K]} are an error (as in \code{\link{brs_prep}}),
+#' and so is a \eqn{\delta = 3} observation with \eqn{l_i \ge u_i}
+#' (zero-probability interval). When the clamp squeezes a cell to zero width
+#' (a cell narrower than \eqn{10^{-5}} at a border, i.e. \code{ncuts} too
+#' large or \code{lim} too small), the error says so.
 #'
-#' \strong{User-supplied delta} (\code{delta} vector):
+#' \code{yt} is the cell center: \eqn{s/K} under \code{"mid"} (so the border
+#' scores sit at \eqn{\epsilon} and \eqn{1 - \epsilon}) and
+#' \eqn{(s + 0.5)/(K + 1)} otherwise; exact values are kept. It is the
+#' density argument for \eqn{\delta = 0} and the point used by the midpoint
+#' residuals; censored contributions do not use it.
 #'
-#' When the \code{delta} argument is provided, the user-supplied
-#' censoring indicators override the automatic boundary-based rules
-#' on a per-observation basis.  This is the mechanism used by
-#' \code{\link{brs_sim}} when the analyst forces a
-#' specific censoring type in Monte Carlo studies.
+#' Data carrying the \code{"is_prepared"} attribute (from
+#' \code{\link{brs_prep}} or \code{\link{brs_sim}}) are used by
+#' \code{\link{brs}} as they are; \code{brs_check()} runs only for raw scores.
 #'
-#' The endpoint formulas for each delta value are:
+#' @param y Numeric vector: scores on \eqn{\{0, 1, \ldots, K\}} or values in
+#'   \eqn{(0, 1)}.
+#' @param ncuts Integer \eqn{K}: the maximum score (default 100); the scale
+#'   is \eqn{0, 1, \ldots, K}, with \eqn{K + 1} categories. Must be
+#'   \eqn{\geq \max(y)}.
+#' @param lim Numeric in \eqn{(0, 0.5]}: half-width of the cell under
+#'   \code{interval = "mid"} (default 0.5, adjacent cells touch). Values
+#'   below 0.5 give a partial coarsening (warning); ignored, with a warning,
+#'   for \code{"right"}/\code{"left"}.
+#' @param delta Integer vector or \code{NULL}. If \code{NULL} (default),
+#'   censoring types are derived from the scores. If provided, it must have
+#'   the length of \code{y} with elements in \code{\{0, 1, 2, 3\}}; it
+#'   overrides the type per observation (see Details).
+#' @param interval Direction of the uncertainty interval: \code{"mid"}
+#'   (default), \code{"right"} or \code{"left"}; see the section 'Interval
+#'   direction'.
 #'
-#' \tabular{llll}{
-#'   \eqn{\delta} \tab Condition \tab \eqn{l_i} (left) \tab \eqn{u_i} (right) \cr
-#'   0 \tab \eqn{y \in (0, 1)} \tab \eqn{y}
-#'     \tab \eqn{y} \cr
-#'   0 \tab \eqn{y} on scale \tab \eqn{y / K}
-#'     \tab \eqn{y / K} \cr
-#'   1 \tab \eqn{y = 0} (boundary) \tab \eqn{\epsilon}
-#'     \tab \eqn{\mathrm{lim} / K} \cr
-#'   1 \tab \eqn{y \neq 0} (forced) \tab \eqn{\epsilon}
-#'     \tab \eqn{(y + \mathrm{lim}) / K} \cr
-#'   2 \tab \eqn{y = K} (boundary) \tab \eqn{(K - \mathrm{lim}) / K}
-#'     \tab \eqn{1 - \epsilon} \cr
-#'   2 \tab \eqn{y \neq K} (forced) \tab \eqn{(y - \mathrm{lim}) / K}
-#'     \tab \eqn{1 - \epsilon} \cr
-#'   3 \tab midpoint interval \tab \eqn{(y - \mathrm{lim}) / K}
-#'     \tab \eqn{(y + \mathrm{lim}) / K} \cr
-#' }
+#' @return A numeric matrix with one row per observation and columns
+#'   \code{left} (\eqn{l_i}), \code{right} (\eqn{u_i}), \code{yt} (cell
+#'   center), \code{y} (the input) and \code{delta}.
 #'
-#' All endpoints are clamped to \eqn{[\epsilon, 1 - \epsilon]} with
-#' \eqn{\epsilon = 10^{-5}} to avoid boundary issues in the beta
-#' likelihood.
-#'
-#' The midpoint approximation \code{yt} is computed as:
-#' \itemize{
-#'   \item \eqn{y_t = y} when \eqn{y \in (0, 1)} (continuous data).
-#'   \item \eqn{y_t = y / K} when \eqn{y} is on the integer scale.
-#' }
-#' This value is used exclusively as an initialization aid for
-#' starting-value computation and does not enter the likelihood.
-#'
-#' \strong{Interaction with the fitting pipeline}:
-#'
-#' This function is called internally by \code{.extract_response()}
-#'   when the data does \emph{not} carry the \code{"is_prepared"}
-#'   attribute.  If data has already been processed by
-#'   \code{\link{brs_prep}} or by simulation with forced delta
-#' (\code{\link{brs_sim}} with \code{delta != NULL}),
-#' the pre-computed columns are used directly and
-#' \code{brs_check()} is skipped.
-#'
-#' @param y      Numeric vector: the raw response. Can be either
-#'   integer scores on the scale \eqn{\{0, 1, \ldots, K\}} or
-#'   continuous values already in \eqn{(0, 1)}.
-#' @param ncuts  Integer: number of scale categories \eqn{K}
-#'   (default 100). Must be \eqn{\geq \max(y)}.
-#' @param lim    Numeric: half-width \eqn{h} of the uncertainty
-#'   region (default 0.5). Controls the width of the interval
-#'   around each scale point.
-#' @param delta  Integer vector or \code{NULL}. If \code{NULL}
-#'   (default), censoring types are inferred automatically from the
-#'   boundary rules described above.
-#'
-#'   If provided, must have the same length as \code{y}, with every
-#'   element in \code{\{0, 1, 2, 3\}}. The supplied values override
-#'   the automatic classification on a per-observation basis, and the
-#'   endpoint formulas adapt to non-boundary observations as
-#'   described in the table above.
-#'
-#'   This parameter is used internally by the simulation functions
-#'   when the analyst forces a specific censoring type
-#'   (e.g., \code{brs_sim(..., delta = 2)}).
-#'
-#' @return A numeric matrix with \eqn{n} rows and 5 columns:
-#' \describe{
-#'   \item{\code{left}}{Lower endpoint \eqn{l_i} on \eqn{(0, 1)},
-#'     clamped to \eqn{[\epsilon, 1 - \epsilon]}.}
-#'   \item{\code{right}}{Upper endpoint \eqn{u_i} on \eqn{(0, 1)},
-#'     clamped to \eqn{[\epsilon, 1 - \epsilon]}.}
-#'   \item{\code{yt}}{Midpoint approximation \eqn{y_t} for
-#'     starting-value computation (does not enter the likelihood).}
-#'   \item{\code{y}}{Original response value (preserved unchanged).}
-#'   \item{\code{delta}}{Censoring indicator: 0 = exact (density),
-#'     1 = left-censored \eqn{F(u)}, 2 = right-censored
-#'     \eqn{1 - F(l)}, 3 = interval-censored \eqn{F(u) - F(l)}.}
-#' }
-#'
-#' @seealso \code{\link{brs_prep}} for the analyst-facing
-#'   pre-processing function; \code{\link{brs_sim}}
-#'   for simulation with forced delta.
+#' @seealso \code{\link{brs_prep}} for analyst-supplied censoring and
+#'   intervals; \code{\link{brs}}; \code{\link{brs_sim}}.
 #'
 #' @references
 #' Lopes, J. E. (2023). \emph{Modelos de regressao beta para dados de escala}.
 #' Master's dissertation, Universidade Federal do Parana, Curitiba.
-#' URI: https://hdl.handle.net/1884/86624.
+#' URI: https://acervodigital.ufpr.br/xmlui/handle/1884/86624.
 #'
-#' Hawker, G. A., Mian, S., Kendzerska, T., and French, M. (2011).
-#' Measures of adult pain: Visual Analog Scale for Pain (VAS Pain),
-#' Numeric Rating Scale for Pain (NRS Pain), McGill Pain Questionnaire (MPQ),
-#' Short-Form McGill Pain Questionnaire (SF-MPQ), Chronic Pain Grade Scale
-#' (CPGS), Short Form-36 Bodily Pain Scale (SF-36 BPS), and Measure of
-#' Intermittent and Constant Osteoarthritis Pain (ICOAP).
-#' Arthritis Care and Research, 63(S11), S240-S252.
-#' \doi{10.1002/acr.20543}
+#' Smithson, M., and Verkuilen, J. (2006). A better lemon squeezer?
+#' Maximum-likelihood regression with beta-distributed dependent variables.
+#' \emph{Psychological Methods}, \bold{11}(1), 54--71.
+#' \doi{10.1037/1082-989X.11.1.54}
 #'
 #' Hjermstad, M. J., Fayers, P. M., Haugen, D. F., et al. (2011).
 #' Studies comparing Numerical Rating Scales, Verbal Rating Scales, and
@@ -212,25 +321,35 @@
 #' \doi{10.1016/j.jpainsymman.2010.08.016}
 #'
 #' @examples
-#' # Scale data with boundary observations
-#' y <- c(0, 3, 5, 7, 9, 10)
-#' brs_check(y, ncuts = 10)
+#' # NRS-11 scores (K = 10) under the three interval directions
+#' s <- 0:10
+#' brs_check(s, ncuts = 10)                      # mid:   [s - 0.5, s + 0.5] / 10
+#' brs_check(s, ncuts = 10, interval = "right")  # right: [s, s + 1] / 11
+#' # "left" has the same cells as "right"; only the latent score read back differs
+#' identical(brs_check(s, 10, interval = "left"), brs_check(s, 10, interval = "right"))
 #'
-#' # Force all observations to be exact (delta = 0)
-#' brs_check(y, ncuts = 10, delta = rep(0L, length(y)))
+#' # Borders: score 0 -> delta 1 (F(u)), score 10 -> delta 2 (1 - F(l))
+#' brs_check(c(0, 10), ncuts = 10)[, c("left", "right", "delta")]
 #'
-#' # Force delta = 1 on non-boundary observations:
-#' # endpoints use actual y values, preserving variation
-#' y2 <- c(30, 60)
-#' brs_check(y2, ncuts = 100, delta = c(1L, 1L))
-#' #  left = (eps, eps), right = (30.5/100, 60.5/100)
+#' # A Likert item 1-5: shift to 0-4 so that K = ncuts = 4 is its maximum
+#' likert <- c(1, 2, 3, 5, 4)
+#' brs_check(likert - 1, ncuts = 4)[, c("left", "right", "delta")]
+#' # Unshifted, category 1 would be an interior cell and 0 a category never used
+#' brs_check(likert, ncuts = 5)[, "delta"]
+#'
+#' # Values already in (0, 1) are exact observations (delta 0)
+#' brs_check(c(0.12, 0.5, 0.97))
+#' # Per observation: 0.3 is exact, 5 and 10 are scores (with a warning)
+#' brs_check(c(0.3, 5, 10), ncuts = 10)
+#'
+#' # A forced delta keeps the cell of the score
+#' brs_check(c(30, 60), ncuts = 100, delta = c(1L, 2L))
 #' @rdname brs_check
 #' @export
-brs_check <- function(y, ncuts = 100L, lim = 0.5, delta = NULL) {
-  ncuts <- as.integer(ncuts)
+brs_check <- function(y, ncuts = 100L, lim = 0.5, delta = NULL,
+                      interval = c("mid", "right", "left")) {
+  interval <- match.arg(interval)
   n <- length(y)
-
-  eps <- 1e-5
 
   # Validate user-supplied delta
   if (!is.null(delta)) {
@@ -246,6 +365,17 @@ brs_check <- function(y, ncuts = 100L, lim = 0.5, delta = NULL) {
       )
     }
   }
+  # lim > 0.5 errors; lim < 0.5 (mid) or a non-default lim (right/left) warns
+  .brs_lim_check(lim, interval, warn = TRUE)
+  .brs_check_core(y, ncuts = ncuts, lim = lim, delta = delta, interval = interval)
+}
+
+# brs_check() without argument validation: the fitting path calls it after
+# .validate_brs_common_args() already checked (and warned about) lim.
+.brs_check_core <- function(y, ncuts, lim, delta, interval) {
+  ncuts <- as.integer(ncuts)
+  n <- length(y)
+  eps <- 1e-5
 
   # Detect if data is already on (0, 1)
   is_unit <- all(y > 0 & y < 1)
@@ -267,57 +397,50 @@ brs_check <- function(y, ncuts = 100L, lim = 0.5, delta = NULL) {
     return(out)
   }
 
-  # Integer/scale data: validate
+  # Scores outside 0..K have no cell (their clamped interval has zero width and
+  # would contribute LOG_PENALTY): stop, as brs_prep() does
+  if (any(y < 0, na.rm = TRUE)) {
+    stop("Scores must be non-negative (minimum found: ", min(y, na.rm = TRUE), ").",
+      call. = FALSE
+    )
+  }
   if (ncuts < max(y, na.rm = TRUE)) {
-    warning(
-      "Maximum response (", max(y, na.rm = TRUE), ") exceeds ncuts (",
-      ncuts, "). Consider increasing ncuts.",
+    stop(
+      "Maximum response (", max(y, na.rm = TRUE), ") exceeds ncuts (", ncuts,
+      "). Increase `ncuts` to at least ", ceiling(max(y, na.rm = TRUE)), ".",
       call. = FALSE
     )
   }
 
-  # PERF-M02: vectorized endpoint computation (replaces for-loop over n obs).
-
-  # Determine censoring type for each observation
+  # Per observation (as brs_prep()): values in (0, 1) are exact, others scores
+  is_unit_obs <- (y > 0 & y < 1)
+  .brs_warn_mixed_unit(y)
+  # Censoring type from the score (before any clamp); a forced delta wins
   out_delta <- if (!is.null(delta)) {
     as.integer(delta)
   } else {
-    ifelse(y == 0L, 1L, ifelse(y == ncuts, 2L, 3L))
+    ifelse(is_unit_obs, 0L, ifelse(y == 0L, 1L, ifelse(y == ncuts, 2L, 3L)))
   }
 
-  # Pre-compute candidate endpoints for each censoring type, then select.
-  # delta=0 exact: use y if already in (0,1), else y/ncuts
-  is_unit_obs <- (y > 0 & y < 1)
-  pts_exact <- ifelse(is_unit_obs, y, y / ncuts)
+  # Cell of each score for the chosen direction; exact values in (0, 1) stay
+  cell <- .brs_cell(y, ncuts, lim, interval)
+  pts_exact <- ifelse(is_unit_obs, y, cell$mid)
 
-  # delta=1 left-censored: left=eps, right=lim/ncuts (boundary) or (y+lim)/ncuts
-  right_lc <- ifelse(y == 0L, lim / ncuts, (y + lim) / ncuts)
-
-  # delta=2 right-censored: right=1-eps, left=(ncuts-lim)/ncuts (boundary) or (y-lim)/ncuts
-  left_rc <- ifelse(y == ncuts, (ncuts - lim) / ncuts, (y - lim) / ncuts)
-
-  # delta=3 interval-censored: symmetric interval around y/ncuts
-  left_ic  <- (y - lim) / ncuts
-  right_ic <- (y + lim) / ncuts
-
-  # Select based on out_delta
+  # delta 1: [eps, u_s]; delta 2: [l_s, 1 - eps]; delta 3: [l_s, u_s]
   d <- out_delta
-  y_left  <- ifelse(d == 0L, pts_exact,
-             ifelse(d == 1L, eps,
-             ifelse(d == 2L, left_rc,
-                             left_ic)))
-  y_right <- ifelse(d == 0L, pts_exact,
-             ifelse(d == 1L, right_lc,
-             ifelse(d == 2L, 1 - eps,
-                             right_ic)))
+  y_left  <- ifelse(d == 0L, pts_exact, ifelse(d == 1L, eps, cell$left))
+  y_right <- ifelse(d == 0L, pts_exact, ifelse(d == 2L, 1 - eps, cell$right))
 
   # Clamp all endpoints to (eps, 1 - eps) for numerical safety
+  raw_width <- y_right - y_left
   y_left <- pmin(pmax(y_left, eps), 1 - eps)
   y_right <- pmin(pmax(y_right, eps), 1 - eps)
 
-  # Midpoint approximation for starting values
-  yt <- ifelse(y > 0 & y < 1, y, y / ncuts)
-  yt <- pmin(pmax(yt, eps), 1 - eps)
+  # Zero-width delta = 3 cells: squeezed by the clamp, or empty (left == right)
+  .brs_stop_zero_width(d == 3L & y_left >= y_right, raw_width, rep(TRUE, n))
+
+  # Cell center (y itself for exact values), clamped like the endpoints
+  yt <- pmin(pmax(pts_exact, eps), 1 - eps)
 
   cbind(left = y_left, right = y_right, yt = yt, y = y, delta = out_delta)
 }
@@ -360,43 +483,45 @@ brs_check <- function(y, ncuts = 100L, lim = 0.5, delta = NULL) {
 #' @param mf Model frame (from \code{model.frame}).
 #' @param data Original data frame passed by the user.  May carry
 #'   the \code{"is_prepared"} attribute.
-#' @param ncuts Integer: number of scale categories \eqn{K}.
+#' @param ncuts Integer \eqn{K}, the maximum score.
 #' @param lim Numeric: uncertainty half-width (only used when falling
 #'   back to \code{brs_check}).
+#' @param interval Interval direction (only used when falling back).
 #' @return A numeric matrix with columns \code{left}, \code{right},
 #'   \code{yt}, \code{y}, \code{delta} --- the same structure
 #'   produced by \code{\link{brs_check}}.
 #' @keywords internal
 #' @noRd
-.extract_response <- function(mf, data, ncuts, lim) {
+.extract_response <- function(mf, data, ncuts, lim, interval = "mid") {
   if (isTRUE(attr(data, "is_prepared")) &&
     all(c("left", "right", "yt", "delta") %in% names(data))) {
-    rn_mf <- rownames(mf)
-    rows <- suppressWarnings(as.integer(rn_mf))
-    if (anyNA(rows)) {
-      rn_data <- rownames(data)
-      if (!is.null(rn_data) && length(rn_data) > 0L) {
-        rows <- match(rn_mf, rn_data)
-      } else {
-        rows <- seq_len(nrow(mf))
-      }
-    }
+    # Row names are labels, not positions: after `data[-10, ]` the row named
+    # "11" is the 10th row. Always map by name (model.frame keeps the row
+    # names of `data`, and data.frame row names are unique).
+    rows <- match(rownames(mf), rownames(data))
     if (anyNA(rows)) {
       stop(
         "Unable to align prepared rows between `model.frame` and `data`.",
         call. = FALSE
       )
     }
+    delta <- data[["delta"]][rows]
+    bad <- which(is.na(delta) | !(delta %in% 0:3))
+    if (length(bad)) {
+      stop("Prepared column 'delta' must be 0, 1, 2 or 3 (NA or other value in ",
+           length(bad), " row(s), first: ", rownames(mf)[bad[1L]], ").", call. = FALSE)
+    }
     cbind(
       left  = data[["left"]][rows],
       right = data[["right"]][rows],
       yt    = data[["yt"]][rows],
       y     = stats::model.response(mf, "numeric"),
-      delta = data[["delta"]][rows]
+      delta = delta
     )
   } else {
-    brs_check(stats::model.response(mf, "numeric"),
-      ncuts = ncuts, lim = lim
+    # Raw scores: lim/interval were validated upstream, so no repeated warnings
+    .brs_check_core(stats::model.response(mf, "numeric"),
+      ncuts = ncuts, lim = lim, delta = NULL, interval = interval
     )
   }
 }
